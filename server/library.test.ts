@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
-import { type Entry, interval, visible } from "./library";
+import { describeMedia, type Entry, interval } from "./library";
 
-it("rechecks a grant on each read", () => {
+it("distinguishes an owner from a recipient in the view", () => {
   const entry: Entry = {
     id: "one",
     owner: "a",
@@ -12,10 +12,13 @@ it("rechecks a grant on each read", () => {
     bytes: 2,
     thumbnailBytes: 1,
   };
-  expect(visible([entry], "b")).toEqual([entry]);
+  expect(describeMedia(entry, "b")).toMatchObject({
+    mine: false,
+    shared: true,
+  });
   delete entry.recipient;
-  expect(visible([entry], "b")).toEqual([]);
-  expect(visible([entry], "a")).toEqual([entry]);
+  expect(describeMedia(entry, "b").shared).toBe(false);
+  expect(describeMedia(entry, "a").mine).toBe(true);
 });
 it.each([
   "bytes=-0",

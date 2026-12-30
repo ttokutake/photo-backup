@@ -1,4 +1,5 @@
 import type { Media } from "../shared/media";
+import { backup } from "./backup";
 import "./style.css";
 
 function find<T extends HTMLElement>(selector: string) {
@@ -6,6 +7,8 @@ function find<T extends HTMLElement>(selector: string) {
   if (!node) throw Error(selector);
   return node;
 }
+const more = find<HTMLButtonElement>("#more");
+let cursor = "";
 const gallery = find("#gallery");
 const status = find("[role=status]");
 const retry = find("#retry");
@@ -13,6 +16,9 @@ const dialog = find<HTMLDialogElement>("dialog");
 const viewer = find("#viewer");
 const download = find<HTMLAnchorElement>("a");
 const filters = document.querySelectorAll<HTMLButtonElement>("nav button");
+let member = "";
+const resetBackup = backup(find, () => member, refresh);
+const share = find<HTMLButtonElement>("#share");
 let filter = 0;
 let items: Media[] = [];
 let pending: AbortController | undefined;
@@ -55,6 +61,23 @@ function show(group: Media[], index: number) {
   next.disabled = index === group.length - 1;
   previous.onclick = () => show(group, index - 1);
   next.onclick = () => show(group, index + 1);
+  share.hidden = !item.mine;
+  share.disabled = false;
+  share.textContent = item.shared ? "共有を解除" : "相手に共有";
+  share.onclick = async () => {
+    share.disabled = true;
+    try {
+      const result = await fetch(`/api/media/${item.id}/share`, {
+        method: item.shared ? "DELETE" : "PUT",
+        headers: { "X-Photo-Member": member },
+        redirect: "error",
+      });
+      if (!result.ok) throw Error();
+      await refresh();
+    } catch {
+      share.textContent = "失敗・更新してください";
+    }
+  };
   const path = `/api/media/${item.id}/`;
   find("#title").textContent = item.title;
   const media = document.createElement(item.kind === "video" ? "video" : "img");
@@ -80,6 +103,7 @@ function release() {
   video?.load();
   download.removeAttribute("href");
   find("#title").textContent = "プレビュー";
+  share.onclick = null;
   previous.onclick = null;
   next.onclick = null;
 }
@@ -94,8 +118,9 @@ function render() {
   );
   select.disabled = !shown.length;
   status.textContent = shown.length ? "" : "表示できる項目がありません";
+  const ids = new Set(shown.map((item) => item.id));
   for (const button of gallery.querySelectorAll("button"))
-    button.hidden = !shown.some((item) => item.id === button.dataset.id);
+    button.hidden = !ids.has(button.dataset.id ?? "");
   for (const section of gallery.querySelectorAll("section"))
     section.hidden = !section.querySelector("button:not([hidden])");
 }
@@ -105,17 +130,25 @@ filters.forEach((button, i) => {
     render();
   };
 });
-function populate() {
+function populate(data: Media[]) {
   for (const [date, group] of Object.entries(
-    Object.groupBy(items, (item) => item.date),
+    Object.groupBy(data, (item) => item.date),
   )) {
-    const section = document.createElement("section");
-    const heading = document.createElement("h2");
-    heading.textContent = new Date(`${date}T00:00:00`).toLocaleDateString(
-      "ja-JP",
-      { dateStyle: "long" },
-    );
-    section.append(heading);
+    const last = gallery.lastElementChild;
+    const section =
+      last instanceof HTMLElement && last.dataset.date === date
+        ? last
+        : document.createElement("section");
+    if (!section.dataset.date) {
+      section.dataset.date = date;
+      const heading = document.createElement("h2");
+      heading.textContent = new Date(`${date}T00:00:00`).toLocaleDateString(
+        "ja-JP",
+        { dateStyle: "long" },
+      );
+      section.append(heading);
+      gallery.append(section);
+    }
     for (const item of group ?? []) {
       const button = document.createElement("button");
       button.dataset.id = item.id;
@@ -128,13 +161,14 @@ function populate() {
       const img = new Image();
       img.alt = "";
       img.loading = "lazy";
-      img.src = `/api/media/${item.id}/thumb`;
+      if (item.preview) img.src = `/api/media/${item.id}/thumb`;
       img.onerror = () => {
         img.alt = "プレビューなし";
       };
       const label = document.createElement("span");
       label.textContent = (item.kind === "video" ? "▶ " : "") + item.title;
-      button.append(img, label);
+      if (item.preview) button.append(img);
+      button.append(label);
       if (item.shared) {
         const badge = document.createElement("small");
         badge.textContent = "共有中";
@@ -142,15 +176,19 @@ function populate() {
       }
       section.append(button);
     }
-    gallery.append(section);
   }
   render();
 }
 function clear() {
   pending?.abort();
+  member = "";
+  resetBackup();
+  find<HTMLButtonElement>("#pick").disabled = true;
   dialog.close();
   release();
   gallery.replaceChildren();
+  more.hidden = true;
+  cursor = "";
   items = [];
   shown = [];
   chosen.clear();
@@ -165,18 +203,34 @@ function clear() {
   status.textContent = "読み込み中…";
 }
 async function refresh() {
-  clear();
+  return loadPage(false);
+}
+more.onclick = () => loadPage(true);
+async function loadPage(append: boolean) {
+  if (!append) clear();
+  more.disabled = true;
   if (document.hidden) return;
   pending = new AbortController();
   const { signal } = pending;
   try {
-    const result = await fetch("/api/media", { signal, redirect: "error" });
+    const result = await fetch(
+      append ? `/api/media?before=${encodeURIComponent(cursor)}` : "/api/media",
+      { signal, redirect: "error" },
+    );
     if (signal.aborted) return;
     if (!result.ok) throw Error();
     const data: Media[] = await result.json();
     if (signal.aborted) return;
-    items = data;
-    populate();
+    const who = result.headers.get("X-Photo-Member");
+    if (!who || (append && who !== member)) throw Error();
+    member = who;
+    cursor = result.headers.get("X-Next") ?? "";
+    more.hidden = !cursor;
+    more.disabled = false;
+    find<HTMLButtonElement>("#pick").disabled = !member;
+    items.push(...data);
+    populate(data);
+    if (!selection.hidden) updateSelection();
     filters.forEach((button) => {
       button.disabled = false;
     });
