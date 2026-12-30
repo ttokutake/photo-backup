@@ -344,6 +344,23 @@ function predatesAudit(value) {
     Date.parse(value) < Date.parse("2026-12-30T11:41:09Z")
   );
 }
+// A binding identifies a namespace, not its storage backend or contents.
+function localHousehold(version) {
+  if (version.migration_tag !== "v1" || !Array.isArray(version.bindings))
+    return;
+  const binding = one(
+    version.bindings.filter((b) => b?.type === "durable_object_namespace"),
+  );
+  if (
+    binding?.name === "HOUSEHOLD" &&
+    binding.class_name === "Household" &&
+    hex(binding.namespace_id, 32) &&
+    ["script_name", "environment", "dispatch_namespace"].every(
+      (key) => !Object.hasOwn(binding, key),
+    )
+  )
+    return binding.namespace_id;
+}
 export async function activeVersion(get, progress = {}, receipt) {
   progress.stage = "LATEST_VERSION";
   const { result: version } = await get(
@@ -355,6 +372,7 @@ export async function activeVersion(get, progress = {}, receipt) {
   // Only the dashboard placeholder observed before audit run 52742513690
   // may have assets. Both timestamps are server-assigned. A new upload or
   // a rollback creates a new version or deployment and cannot qualify.
+  const namespace = localHousehold(version);
   const placeholder = failures.includes("ASSETS_BINDING");
   if (placeholder) {
     progress.stage = "PLACEHOLDER";
@@ -364,7 +382,16 @@ export async function activeVersion(get, progress = {}, receipt) {
       failures.push("PLACEHOLDER_VERSION");
     // Wrangler starts with no old tag for an omitted, null or empty tag.
     // Never coerce other types or trim an existing migration identifier.
-    if (Object.hasOwn(version, "migration_tag")) {
+    // The old four-binding app may be identified and pinned only by an
+    // explicit owner audit with publishing off. This never authorizes a CLI run.
+    const legacy =
+      progress.manual &&
+      namespace &&
+      version.bindings.length === 4 &&
+      version.exports == null &&
+      version.migrations == null;
+    if (legacy) progress.note?.("LEGACY_NAMESPACE_READ_ONLY");
+    else if (Object.hasOwn(version, "migration_tag")) {
       const tag = version.migration_tag;
       if (tag === null) progress.note?.("PLACEHOLDER_MIGRATION_NULL");
       else if (tag === "") progress.note?.("PLACEHOLDER_MIGRATION_EMPTY");
@@ -375,7 +402,8 @@ export async function activeVersion(get, progress = {}, receipt) {
             : "PLACEHOLDER_MIGRATION_OTHER",
         );
     }
-    if (version.bindings.length !== 3) failures.push("PLACEHOLDER_BINDINGS");
+    if (!legacy && version.bindings.length !== 3)
+      failures.push("PLACEHOLDER_BINDINGS");
     if (
       !version.bindings.some((b) => b?.type === "assets" && b.name === "ASSETS")
     )
@@ -388,6 +416,12 @@ export async function activeVersion(get, progress = {}, receipt) {
     check(failures.length === 0);
     progress.stage = "ASSETS_CONFIG";
     check(!Object.hasOwn(version, "assets"));
+    progress.stage = "HOUSEHOLD_NAMESPACE";
+    if (
+      version.migration_tag ||
+      version.bindings.some((b) => b.type === "durable_object_namespace")
+    )
+      check(namespace);
   }
   if (receipt) {
     progress.stage = "RELEASE_BINDINGS";
@@ -427,7 +461,7 @@ export async function activeVersion(get, progress = {}, receipt) {
     if (failures.length) progress.stage = failures.join(",");
     check(failures.length === 0);
   } else check(active?.percentage === 100 && active.version_id === version.id);
-  return version.id;
+  return { id: version.id, namespace };
 }
 // Only local literals reach the public log. Discard even the message and
 // cause of transport and parsing errors, which can contain private data.
@@ -454,16 +488,14 @@ async function inspect(env, request, trust, progress) {
   if (env.GITHUB_EVENT_NAME === "schedule")
     check(env.PHOTO_BACKUP_MODE === "publish" && hex(env.PHOTO_BACKUP_PIN, 64));
   const initial = env.PIN_CANDIDATE === "true";
-  if (initial)
-    check(
-      env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
-        env.GITHUB_ACTOR === "ttokutake" &&
-        env.GITHUB_TRIGGERING_ACTOR === "ttokutake" &&
-        env.PHOTO_BACKUP_MODE === "" &&
-        env.PHOTO_BACKUP_PIN === "" &&
-        hex(env.GITHUB_SHA, 40) &&
-        env.TRUSTED_MAIN === env.GITHUB_SHA,
-    );
+  progress.manual =
+    env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+    env.PHOTO_BACKUP_MODE === "" &&
+    env.GITHUB_ACTOR === "ttokutake" &&
+    env.GITHUB_TRIGGERING_ACTOR === "ttokutake" &&
+    hex(env.GITHUB_SHA, 40) &&
+    env.TRUSTED_MAIN === env.GITHUB_SHA;
+  if (initial) check(progress.manual && env.PHOTO_BACKUP_PIN === "");
   progress.stage = "TARGET";
   const t = initial ? settings(env) : target(env);
   progress.stage = "READ_TOKEN";
@@ -548,6 +580,7 @@ async function inspect(env, request, trust, progress) {
       ]),
     ) === trust.googleSelector,
   );
+  const active = await activeVersion(get, progress);
   // Only the digest crosses the initial, manual review boundary.
   const pin = hash(
     JSON.stringify([
@@ -559,11 +592,12 @@ async function inspect(env, request, trust, progress) {
       app.aud,
       link.id,
       google,
+      ...(active.namespace ? ["Household", "v1", active.namespace] : []),
     ]),
   );
   progress.stage = "PIN";
   check(initial || pin === env.PHOTO_BACKUP_PIN);
-  const active = await activeVersion(get, progress);
+
   progress.stage = "ANONYMOUS_REDIRECT";
   await login(w.host, request);
   progress.stage = "RECEIPT";

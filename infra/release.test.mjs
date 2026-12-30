@@ -176,6 +176,7 @@ function deploy({ version, deployment, secrets }) {
   deployment.versions = [{ version_id: version.id, percentage: 100 }];
   version.created_on = deployment.created_on = "2026-12-31T00:00:00Z";
   delete version.assets;
+  version.migration_tag = "v1";
   version.bindings = [
     ...secrets.slice(0, 2),
     { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
@@ -183,6 +184,7 @@ function deploy({ version, deployment, secrets }) {
       name: "HOUSEHOLD",
       type: "durable_object_namespace",
       class_name: "Household",
+      namespace_id: "a".repeat(32),
     },
   ];
   return {
@@ -596,12 +598,20 @@ test("only the single active version qualifies", async (ctx) => {
   }
   deployment.versions = [first];
   const bindingsBefore = version.bindings;
+  version.migration_tag = "v1";
   version.bindings = [
     ...bindingsBefore,
     { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
-    { name: "HOUSEHOLD", type: "durable_object_namespace" },
+    {
+      name: "HOUSEHOLD",
+      type: "durable_object_namespace",
+      class_name: "Household",
+      namespace_id: "a".repeat(32),
+    },
     { name: "AUD", type: "plain_text" },
   ];
+  await assert.rejects(audit(env, request), { code: "PIN" });
+  env.PHOTO_BACKUP_PIN = (await audit(ownerAudit(env), request)).pin;
   await audit(env, request);
   for (const [path, code] of [
     ["/versions/latest", "LATEST_VERSION_FORBIDDEN"],
@@ -934,4 +944,111 @@ test("an existing SQLite export and v1 remain diagnostic only, without reading D
     "EXPORTS_UNAVAILABLE",
     "MIGRATIONS_UNAVAILABLE",
   ]);
+});
+function ownerAudit(env) {
+  return {
+    ...env,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_ACTOR: "ttokutake",
+    GITHUB_TRIGGERING_ACTOR: "ttokutake",
+    PHOTO_BACKUP_MODE: "",
+    PHOTO_BACKUP_PIN: "",
+    PIN_CANDIDATE: "true",
+  };
+}
+test("only an offline owner audit may pin the exact legacy namespace, never produce a release receipt", async (ctx) => {
+  const state = setup(ctx);
+  dashboard(state);
+  const { version, env, audit, request, deployment, calls } = state;
+  const binding = {
+    name: "HOUSEHOLD",
+    type: "durable_object_namespace",
+    class_name: "Household",
+    namespace_id: "a".repeat(32),
+  };
+  version.bindings.push(binding);
+  version.migration_tag = "v1";
+  const initial = ownerAudit(env);
+  const result = await audit(initial, request);
+  assert.deepEqual(Object.keys(result), ["pin"]);
+  assert.equal(calls.length, 8);
+  assert.notEqual(result.pin, env.PHOTO_BACKUP_PIN);
+  const pinned = {
+    ...initial,
+    PIN_CANDIDATE: "false",
+    PHOTO_BACKUP_PIN: result.pin,
+  };
+  assert.deepEqual(await audit(pinned, request), {});
+  await assert.rejects(
+    audit({ ...env, PHOTO_BACKUP_PIN: result.pin }, request),
+  );
+  for (const patch of [
+    { GITHUB_ACTOR: "other" },
+    { PHOTO_BACKUP_MODE: "publish" },
+    { GITHUB_EVENT_NAME: "schedule" },
+    { GITHUB_TRIGGERING_ACTOR: "other" },
+    { TRUSTED_MAIN: "" },
+  ])
+    await assert.rejects(audit({ ...pinned, ...patch }, request));
+  for (const [object, key, value] of [
+    [binding, "namespace_id", "b".repeat(32)],
+    [binding, "namespace_id", ""],
+    [binding, "script_name", "photo-backup"],
+    [binding, "environment", "production"],
+    [binding, "dispatch_namespace", null],
+    [binding, "class_name", "Other"],
+    [binding, "name", "OTHER"],
+    [version, "migration_tag", "v2"],
+    [version, "exports", { Household: { storage: "legacy-kv" } }],
+    [version, "migrations", { deleted_classes: ["Household"] }],
+    [
+      version,
+      "bindings",
+      [...version.bindings, { name: "AUD", type: "plain_text" }],
+    ],
+    [version, "bindings", version.bindings.slice(1)],
+    [version, "created_on", "2026-12-31T00:00:00Z"],
+    [deployment, "created_on", "2026-12-31T00:00:00Z"],
+    [deployment.versions[0], "percentage", 50],
+  ]) {
+    const before = Object.getOwnPropertyDescriptor(object, key);
+    object[key] = value;
+    await assert.rejects(audit(pinned, request));
+    if (before) Object.defineProperty(object, key, before);
+    else delete object[key];
+  }
+  await assert.rejects(
+    audit(pinned, (url, opt) =>
+      url.endsWith("/api/media") ? new Response() : request(url, opt),
+    ),
+  );
+  deploy(state);
+  assert.deepEqual(await audit(pinned, request), {});
+});
+test("existing app deployments omit migrations and require the same namespace before and after", async (ctx) => {
+  for (const change of ["none", "before", "after"]) {
+    const state = setup(ctx);
+    const { env, request, audit, authorize, version, dir, publish } = state;
+    deploy(state);
+    env.PHOTO_BACKUP_PIN = (await audit(ownerAudit(env), request)).pin;
+    await authorize();
+    if (change === "before") version.bindings[3].namespace_id = "b".repeat(32);
+    let ran = false;
+    const task = publish(
+      env,
+      () => {
+        const config = JSON.parse(readFileSync(join(dir, "wrangler.jsonc")));
+        assert.equal(config.migrations, undefined);
+        ran = true;
+        const receipt = deploy(state);
+        if (change === "after")
+          version.bindings[3].namespace_id = "b".repeat(32);
+        return receipt;
+      },
+      request,
+    );
+    if (change === "none") await task;
+    else await assert.rejects(task);
+    assert.equal(ran, change !== "before");
+  }
 });

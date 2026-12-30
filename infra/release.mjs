@@ -112,6 +112,9 @@ export async function publish(
         AUD: `sha256:${env.AUDIENCE}`,
       },
     };
+    // Existing namespaces must never receive a migration, even if the CLI
+    // cannot retrieve the previous service tag.
+    if (active.namespace) delete settings.migrations;
     writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify(settings));
     const result = execute(
       join(env.RUNNER_TEMP, "cli/node_modules/.bin/wrangler"),
@@ -154,7 +157,7 @@ export async function publish(
         result.status === 0 &&
         ids.length === 1 &&
         receipt &&
-        receipt !== active &&
+        receipt !== active.id &&
         /^env\.HOUSEHOLD \(Household\)\s+Durable Object/m.test(result.stdout) &&
         !/^env\.ASSETS\b/m.test(result.stdout),
     );
@@ -162,7 +165,11 @@ export async function publish(
     rmSync(home, { recursive: true, force: true });
   }
   check(equal(await workerMetadata(get, t, trust), worker));
-  await activeVersion(get, {}, receipt);
+  const deployed = await activeVersion(get, {}, receipt);
+  check(
+    deployed.namespace &&
+      (!active.namespace || deployed.namespace === active.namespace),
+  );
   await login(worker.host, request);
 }
 if (import.meta.main) {
