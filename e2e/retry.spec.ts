@@ -3,6 +3,22 @@ import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { block } from "../shared/backup";
 
+const start = Date.UTC(2030, 0, 1);
+
+test.beforeEach(async ({ page }) => {
+  await page.clock.install({ time: new Date(start - 60000) });
+  await page.clock.pauseAt(new Date(start));
+});
+
+async function advanceRetry(page: Page, attempt: number, seconds: number) {
+  const stage = page.locator("#stage");
+  const message = `${seconds}秒後に再試行（${attempt}/3）`;
+  await expect(stage).toHaveText(message, { timeout: 12000 });
+  await page.clock.fastForward(seconds * 1000 - 1);
+  await expect(stage).toHaveText(message);
+  await page.clock.fastForward(1);
+}
+
 async function pick(page: Page) {
   await page.goto("/");
   await expect(page.locator("#pick")).toBeEnabled();
@@ -41,6 +57,8 @@ test("lost part and finish replies are reconciled without resending any bytes", 
   });
   const finish = page.waitForResponse((r) => r.url().endsWith("/finish"));
   await page.locator("#begin").click();
+  await advanceRetry(page, 1, 5);
+  await advanceRetry(page, 2, 15);
   await expect(page.locator("#stage")).toContainText("100%", {
     timeout: 25000,
   });
@@ -53,28 +71,72 @@ test("lost part and finish replies are reconciled without resending any bytes", 
   await expect(page.locator("#volume")).toContainText("送信確認済み 8.6 MB");
 });
 
-test("three retries per file respect Retry-After and exponential delays", async ({
+test("three retries wait 5, 15 and 30 seconds even with shorter Retry-After", async ({
   page,
 }) => {
   await pick(page);
-  const times: number[] = [];
+  let calls = 0;
   await page.route("**/api/uploads", async (route) => {
-    times.push(Date.now());
-    const status = [429, 408, 503, 502][times.length - 1] ?? 500;
+    const status = [429, 408, 503, 502][calls++] ?? 500;
+    await route.fulfill({ status, headers: { "Retry-After": "2" } });
+  });
+  await page.locator("#begin").click();
+  for (const [index, seconds] of [5, 15, 30].entries()) {
+    await advanceRetry(page, index + 1, seconds);
+  }
+  await expect(page.locator("#stage")).toContainText("自動再試行を停止");
+  await page.clock.fastForward(60000);
+  await expect(page.locator("#begin")).toHaveText("再開");
+  expect(calls).toBe(4);
+});
+
+test("Retry-After extends waits through 60 seconds but 61 requires manual resume", async ({
+  page,
+}) => {
+  await pick(page);
+  let calls = 0;
+  const waits = ["12", new Date(start + 72000).toUTCString(), "61"];
+  await page.route("**/api/uploads", async (route) => {
     await route.fulfill({
-      status,
-      headers: status === 429 ? { "Retry-After": "2" } : {},
+      status: 429,
+      headers: { "Retry-After": waits[calls++] },
     });
   });
   await page.locator("#begin").click();
-  await expect(page.locator("#stage")).toContainText("2秒後に再試行（1/3）");
-  await expect(page.locator("#stage")).toContainText("自動再試行を停止", {
-    timeout: 16000,
-  });
+  await advanceRetry(page, 1, 12);
+  await advanceRetry(page, 2, 60);
+  await expect(page.locator("#stage")).toContainText("自動再試行を停止");
+  await page.clock.fastForward(62000);
   await expect(page.locator("#begin")).toHaveText("再開");
-  expect(times).toHaveLength(4);
-  for (const [i, min] of [2000, 2000, 4000].entries())
-    expect(times[i + 1] - times[i]).toBeGreaterThanOrEqual(min - 100);
+  expect(calls).toBe(3);
+});
+
+test("going offline cancels a pending retry even without Wi-Fi restrictions", async ({
+  page,
+}) => {
+  await pick(page);
+  let calls = 0;
+  await page.route("**/api/uploads", async (route) => {
+    calls++;
+    await route.fulfill({ status: 503 });
+  });
+  const run = page.locator("#begin");
+  const connect = (online: boolean) =>
+    page.evaluate((value) => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value });
+      window.dispatchEvent(new Event(value ? "online" : "offline"));
+    }, online);
+  await run.click();
+  await expect(page.locator("#stage")).toContainText("再試行（1/3）");
+  await connect(false);
+  await expect(run).toBeDisabled();
+  await expect(page.locator("#connection")).toContainText("オフライン");
+  await expect(page.locator("#stage")).toContainText("中断");
+  await connect(true);
+  await expect(run).toBeEnabled();
+  await page.clock.fastForward(60000);
+  await expect(run).toHaveText("再開");
+  expect(calls).toBe(1);
 });
 
 test("permanent errors, login redirects and long waits require manual action", async ({
@@ -148,7 +210,7 @@ test("pause and Wi-Fi loss cancel scheduled retry without automatic restart", as
   await expect(page.locator("#stage")).toContainText("中断");
   await switchNetwork();
   await expect(run).toBeEnabled();
-  await page.waitForTimeout(1250);
+  await page.clock.fastForward(60000);
   await expect(run).toHaveText("再開");
   expect(calls).toBe(2);
 });
@@ -165,6 +227,7 @@ test("an uncommitted upload retries only after a matching receipt", async ({
     else await route.continue();
   });
   await page.locator("#begin").click();
+  await advanceRetry(page, 1, 5);
   await expect(page.locator("#stage")).toContainText("100%", {
     timeout: 10000,
   });
@@ -187,6 +250,7 @@ test("a regressed receipt never authorizes an automatic resend", async ({
       });
   });
   await page.locator("#begin").click();
+  await advanceRetry(page, 1, 5);
   await expect(page.locator("#begin")).toHaveText("再開", { timeout: 10000 });
   expect(writes).toEqual(["uploads", "0", "finish", "uploads"]);
 });
