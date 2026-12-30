@@ -87,16 +87,30 @@ test("exact original and single range", async ({ request }) => {
     expect((await full.body()).equals(data)).toBe(true);
   }
 });
-test("mobile gallery, playback and transfer counts", async ({ page }) => {
+test("mobile gallery, playback and transfer counts", async ({
+  page,
+  baseURL,
+}) => {
   let since = performance.now();
   writeFileSync(".seed/reads", "");
   let requests = 0;
   const nonMedia: Promise<number>[] = [];
 
   page.on("response", (response) => {
-    // WebKit may omit media headers in page events. Check those on HTTP responses above.
-    if (!response.url().includes("/api/media/")) {
-      expect(response.headers()["cache-control"]).toContain("no-store");
+    // WebKit also reports internal player resources. Only count our own HTTP traffic.
+    const url = new URL(response.url());
+    if (url.origin !== baseURL || url.protocol !== "http:") {
+      console.log(
+        "Browser resource",
+        url.protocol,
+        response.request().resourceType(),
+      );
+      return;
+    }
+    if (!url.pathname.startsWith("/api/media/")) {
+      expect(response.headers()["cache-control"], url.pathname).toContain(
+        "no-store",
+      );
       requests++;
       if (response.ok())
         nonMedia.push(response.body().then((body) => body.length));
