@@ -92,8 +92,10 @@ class TransientFailure extends Error {
   }
 }
 
+const retrySeconds = [5, 15, 30];
+
 function retryDelay(attempt: number, after: string | null) {
-  const minimum = 1000 * 2 ** attempt;
+  const minimum = retrySeconds[attempt] * 1000;
   if (!after) return minimum;
   const requested = /^\d+$/.test(after)
     ? Number(after) * 1000
@@ -195,10 +197,16 @@ async function upload(
       return false;
     } catch (error) {
       signal.throwIfAborted();
-      if (!(error instanceof TransientFailure) || attempt >= 3) throw error;
+      if (
+        !(error instanceof TransientFailure) ||
+        attempt >= retrySeconds.length
+      )
+        throw error;
       const delay = retryDelay(attempt, error.after);
       if (delay > 60000) throw error;
-      describe(`${Math.ceil(delay / 1000)}秒後に再試行（${attempt + 1}/3）`);
+      describe(
+        `${Math.ceil(delay / 1000)}秒後に再試行（${attempt + 1}/${retrySeconds.length}）`,
+      );
       await waitForRetry(delay, signal);
     }
   }
@@ -261,13 +269,13 @@ export function backup(
       }
     ).connection;
   const blocked = () =>
-    wifi.checked && (!navigator.onLine || network()?.type !== "wifi");
+    !navigator.onLine || (wifi.checked && network()?.type !== "wifi");
   function checkConnection() {
     const type = network()?.type;
-    notice.textContent = !wifi.checked
-      ? "Wi-Fi 制限なし ・ モバイル通信料にご注意ください。"
-      : !navigator.onLine
-        ? "オフラインです。接続後に操作してください。"
+    notice.textContent = !navigator.onLine
+      ? "オフラインです。接続後に操作してください。"
+      : !wifi.checked
+        ? "Wi-Fi 制限なし ・ モバイル通信料にご注意ください。"
         : type === "wifi"
           ? "Wi-Fi 接続を確認しました。"
           : !type || type === "unknown"
@@ -278,7 +286,7 @@ export function backup(
     warning.hidden = !blocked() && !temporary;
     warning.textContent = warning.hidden ? "" : notice.textContent;
     if (controller && blocked()) {
-      controller.abort("wifi");
+      controller.abort("connection");
       run.disabled = true;
       stage.textContent = "接続が変わったため停止中…";
     } else if (!controller && !panel.hidden) count();
@@ -658,8 +666,8 @@ export function backup(
             ? "容量不足"
             : "未完了";
         stage.textContent =
-          signal.reason === "wifi"
-            ? "Wi-Fi を確認できず中断しました。接続後に再開を押してください。"
+          signal.reason === "connection"
+            ? "接続が変わったため中断しました。接続後に再開を押してください。"
             : signal.aborted
               ? "一時停止しました"
               : c.status === "容量不足"
