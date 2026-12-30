@@ -47,7 +47,9 @@ function setup(ctx) {
     PHOTO_BACKUP_TARGET: JSON.stringify(t),
     CLOUDFLARE_READ_TOKEN: id(),
     CLOUDFLARE_API_TOKEN: id(),
-    MEMBERS: JSON.stringify([id(), id()]),
+    ACCESS_ALLOWED_EMAILS_JSON: JSON.stringify(
+      ["a", "b"].map((part) => [part, "example.invalid"].join("@")),
+    ),
     RUNNER_TEMP: temp,
     MANIFEST: manifest(dir, true),
   };
@@ -143,14 +145,21 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
   const { env, app, dir, request, authorize, calls } = setup(ctx);
   await authorize();
   assert.equal(calls.length, 7);
+  const expected = env.ACCESS_ALLOWED_EMAILS_JSON;
+  env.ACCESS_ALLOWED_EMAILS_JSON = JSON.stringify(
+    JSON.parse(expected).reverse(),
+  ).toUpperCase();
   let path;
   await publish(
     env,
     (_, args, opts) => {
       path = args[args.indexOf("--secrets-file") + 1];
-      assert.equal(JSON.parse(readFileSync(path)).MEMBERS, env.MEMBERS);
+      assert.equal(
+        JSON.parse(readFileSync(path)).ACCESS_ALLOWED_EMAILS_JSON,
+        expected,
+      );
       assert.equal(opts.env.CLOUDFLARE_READ_TOKEN, undefined);
-      assert.equal(opts.env.MEMBERS, undefined);
+      assert.equal(opts.env.ACCESS_ALLOWED_EMAILS_JSON, undefined);
       const config = JSON.parse(readFileSync(join(dir, "wrangler.jsonc")));
       assert.equal(config.vars.AUD, `sha256:${hash(app.aud)}`);
       assert.equal(config.workers_dev, true);
@@ -218,7 +227,7 @@ test("stop before CLI on replay, incomplete settings, missing login or artifact 
     { PHOTO_BACKUP_MODE: "" },
     { PHOTO_BACKUP_PIN: "" },
     { PHOTO_BACKUP_PIN: hash("other") },
-    { MEMBERS: "[]" },
+    { ACCESS_ALLOWED_EMAILS_JSON: "[]" },
     { CLOUDFLARE_API_TOKEN: "" },
     { GITHUB_RUN_ID: "999" },
     { AUDIENCE: hash("other") },

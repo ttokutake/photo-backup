@@ -1,5 +1,5 @@
-import { formats } from "../shared/backup";
-import { members, storage, uuid } from "./config";
+import { formats, hash } from "../shared/backup";
+import { address, allowedEmails, storage, uuid } from "./config";
 import { type Entry, interval } from "./library";
 import { type StorageEnv, s3 } from "./s3";
 
@@ -11,7 +11,7 @@ type Env = StorageEnv & {
   HOUSEHOLD: DurableObjectNamespace;
   AUD: string;
   SHARE_EPOCH?: string;
-  MEMBERS: string | string[];
+  ACCESS_ALLOWED_EMAILS_JSON: string;
   SEED?: string;
 };
 function reply(status: number) {
@@ -25,11 +25,8 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
     env.AUD === "dev" &&
     new URL(request.url).hostname === "127.0.0.1" &&
     typeof env.OBJECTS?.fetch === "function";
-  const ids =
-    local && Array.isArray(env.MEMBERS)
-      ? env.MEMBERS
-      : members(typeof env.MEMBERS === "string" ? env.MEMBERS : "");
-  if (ids?.length !== 2 || ids[0] === ids[1]) return reply(403);
+  const emails = allowedEmails(env.ACCESS_ALLOWED_EMAILS_JSON);
+  if (!emails) return reply(403);
   if (local) {
     if (access.aud !== env.AUD) return reply(401);
   } else {
@@ -45,23 +42,20 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
     )
       return reply(503);
     if (!/^[a-f0-9]{64}$/.test(access.aud)) return reply(401);
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(access.aud),
-    );
     if (
-      "sha256:" +
-        Array.from(new Uint8Array(digest), (b) =>
-          b.toString(16).padStart(2, "0"),
-        ).join("") !==
+      `sha256:${await hash(new TextEncoder().encode(access.aud).buffer)}` !==
       env.AUD
     )
       return reply(401);
   }
-  const viewer = (await access.getIdentity().catch(() => undefined))?.user_uuid;
+  const identity = await access.getIdentity().catch(() => undefined);
+  const viewer = address(identity?.email);
   if (!viewer) return reply(401);
-  if (!ids.includes(viewer)) return reply(403);
-  const slot = ids.indexOf(viewer) === 0 ? "a" : "b";
+  if (!emails.includes(viewer)) return reply(403);
+  const account = identity?.user_uuid?.toLowerCase();
+  if (!account || !uuid.test(account) || /^0{8}(-0{4}){3}-0{12}$/.test(account))
+    return reply(401);
+  const slot = emails[0] === viewer ? "a" : "b";
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/"))
     return request.method === "GET" ? env.ASSETS.fetch(request) : reply(405);
@@ -73,11 +67,17 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
       request.headers.get("X-Photo-Member") !== slot)
   )
     return reply(403);
-  const headersIn = new Headers({ "X-Owner": slot });
+  const digest = (values: string[]) =>
+    hash(new TextEncoder().encode(JSON.stringify(values)).buffer);
+  const [catalog, subject] = await Promise.all([
+    digest(["photo-catalog-v1", env.AUD, ...emails]),
+    digest(["photo-account-v1", env.AUD, account]),
+  ]);
+  const headersIn = new Headers({ "X-Owner": slot, "X-Subject": subject });
   if (env.SHARE_EPOCH) headersIn.set("X-Share-Epoch", env.SHARE_EPOCH);
   const length = request.headers.get("content-length");
   if (length !== null) headersIn.set("content-length", length);
-  const stub = env.HOUSEHOLD.getByName(JSON.stringify(ids));
+  const stub = env.HOUSEHOLD.getByName(catalog);
   const query = () =>
     stub.fetch(url, {
       method: request.method,

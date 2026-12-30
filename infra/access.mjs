@@ -234,7 +234,11 @@ export async function audit(env, request = fetch, trust = trusted) {
         secrets.some((s) => s.name === name && s.type === "secret_text"),
       ) &&
       secrets.every((s) =>
-        ["B2_KEY_ID", "B2_APPLICATION_KEY", "MEMBERS"].includes(s.name),
+        [
+          "B2_KEY_ID",
+          "B2_APPLICATION_KEY",
+          "ACCESS_ALLOWED_EMAILS_JSON",
+        ].includes(s.name),
       ),
   );
   await login(t.host, request);

@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { members } from "../server/config.ts";
+import { allowedEmails } from "../server/config.ts";
 import { check, hash, login, scope, target, token } from "./access.mjs";
 
 function config(dir) {
@@ -90,10 +90,10 @@ export function manifest(dir, isolated = false) {
 export async function publish(env, execute = spawnSync, request = fetch) {
   const t = target(env);
   const dir = join(env.RUNNER_TEMP, "release");
-  const ids = members(env.MEMBERS);
+  const emails = allowedEmails(env.ACCESS_ALLOWED_EMAILS_JSON);
   check(
     env.PHOTO_BACKUP_MODE === "publish" &&
-      ids &&
+      emails &&
       token(env.CLOUDFLARE_API_TOKEN) &&
       scope(env, env.AUDIENCE, env.TIME) === env.SCOPE &&
       manifest(dir, true) === env.MANIFEST,
@@ -104,10 +104,14 @@ export async function publish(env, execute = spawnSync, request = fetch) {
   const home = mkdtempSync(join(env.RUNNER_TEMP, "private-"));
   try {
     const path = join(home, "bindings.json");
-    writeFileSync(path, JSON.stringify({ MEMBERS: JSON.stringify(ids) }), {
-      flag: "wx",
-      mode: 0o600,
-    });
+    writeFileSync(
+      path,
+      JSON.stringify({ ACCESS_ALLOWED_EMAILS_JSON: JSON.stringify(emails) }),
+      {
+        flag: "wx",
+        mode: 0o600,
+      },
+    );
     const { B2_BUCKET, B2_REGION, SHARE_EPOCH } = t;
     const settings = {
       ...config(dir),

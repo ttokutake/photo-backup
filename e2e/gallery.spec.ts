@@ -287,3 +287,32 @@ test("review selected items full screen", async ({ page }) => {
   await page.getByRole("button", { name: "共有中", exact: true }).click();
   await expect(page.locator("section button:visible")).toHaveCount(2);
 });
+
+test("canonical email order and verified account pins protect both slots", async ({
+  request,
+}) => {
+  const headers = { "x-test-space": "email-pins" };
+  const get = (scenario: string, extra: Record<string, string> = {}) =>
+    request.get("/api/media", {
+      headers: { ...headers, "x-scenario": scenario, ...extra },
+    });
+  const first = await get("a");
+  expect(first.headers()["x-photo-member"]).toBe("a");
+  const reverse = await get("a", { "x-reverse": "yes" });
+  expect(reverse.headers()["x-photo-member"]).toBe("a");
+  expect(await reverse.json()).toEqual(await first.json());
+  expect((await get("duplicate", { "x-reverse": "yes" })).status()).toBe(403);
+  const other = await get("b", { "x-reverse": "yes" });
+  expect(other.headers()["x-photo-member"]).toBe("b");
+  expect((await get("b")).headers()["x-photo-member"]).toBe("b");
+  for (const who of ["reassigned", "unknown", "expired", "anonymous"]) {
+    const denied = await get(who, {
+      "X-Owner": "a",
+      "X-Subject": "1".repeat(64),
+      "Cf-Access-Authenticated-User-Email": ["a", "example.invalid"].join("@"),
+      "X-Photo-Member": "a",
+    });
+    expect([401, 403]).toContain(denied.status());
+    expect(denied.headers()["x-mock-reads"]).toBe("0");
+  }
+});

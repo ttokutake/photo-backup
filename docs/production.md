@@ -18,7 +18,7 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 1. Zero Trust → Access controls → Applications で写真用アプリを開き、宛先 Worker の workers.dev ホスト名を確認する。ホスト名が見えなければ Workers & Pages → photo-backup で確認する。共通 Allow ポリシーと Google のみが紐付き、Preview URLs が無効であることを確認する。
 2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell 5.1 で下のブロック全体を一度だけ実行する。ホスト名（https:// や末尾の / を除く）だけを入力する。入力は画面に表示されない。アプリ ID は自動取得する。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
 3. 完了後、所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
-4. 配信前に下記の `MEMBERS` を登録する。監査に会員一覧の権限は不要。
+4. 配信前に下記の `ACCESS_ALLOWED_EMAILS_JSON` を登録する。監査に会員一覧の権限は不要。
 
 `PHOTO_BACKUP_MODE` と `PHOTO_BACKUP_PIN` は初回登録前に未設定にしておく。`PHOTO_BACKUP_TARGET` は両環境の **Environment secret** に同じ値を保存する。公開ログに実値を出さないため Repository variable や手動実行の入力欄には入れない。途中で停止したら同じウィンドウを保ち、登録状況を確認する。片方だけ成功した場合は同じ `$target` で未登録の環境だけ再試行し、世代を作り直さない。
 
@@ -77,10 +77,18 @@ Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には
 
 ## 2. 別途承認後に配信する
 
-1. 配信トークンと、同じ cloudflare-production の Environment secret `MEMBERS` を登録する。後者は異なる2人の Access user_uuid を固定順で持つ JSON 配列（小文字 UUID）。順番を含めて目録の識別子なので変更すると別の目録になる。メールアドレスは使わない。
+1. 配信トークンと、同じ cloudflare-production の Environment secret `ACCESS_ALLOWED_EMAILS_JSON` を登録する。本人が既存の買い物リストと同じ形式で、異なる2人のメールアドレスの JSON 配列を入力する。Access のユーザー UUID の手入力は不要。配列順は問わない。メールの変更時は配信を止め、下記の手順で所有者を確認する。
 2. Repository variable `PHOTO_BACKUP_MODE` は既定で未設定。配信承認後に限り `publish` とする。次回以降、条件を満たした main push ごとに自動配信される。解除は次回以降に有効。進行中の実行は別途確認する。
 3. verify でビルド、dry-run、Chrome と WebKit を通したファイルの SHA-256 を照合する。同じ main SHA の Default setup CodeQL が一意で両言語が成功し、Workers Builds のチェックが存在しないことを監査前と配信前に確認する。配信は直列で、監査結果は同じ実行、対象設定、成果物、5分以内に限定する。監査後に main や設定を変更しない。
-4. 配信用の一時コピーだけで既存 workers.dev を維持し、preview は無効にする。`AUD` は監査した audience の SHA-256 に `sha256:` を付けた値。これと `B2_BUCKET`、`B2_REGION`、`SHARE_EPOCH` は Worker 変数。`MEMBERS` は一時ファイル経由で Worker Secret に反映し、既存の B2 Secrets は保持する。開発用 SEED、OBJECTS は渡さない。
+4. 配信用の一時コピーだけで既存 workers.dev を維持し、preview は無効にする。`AUD` は監査した audience の SHA-256 に `sha256:` を付けた値。これと `B2_BUCKET`、`B2_REGION`、`SHARE_EPOCH` は Worker 変数。`ACCESS_ALLOWED_EMAILS_JSON` は一時ファイル経由で Worker Secret に反映し、既存の B2 Secrets は保持する。開発用 SEED、OBJECTS は渡さない。
 5. CLI の Version ID、HOUSEHOLD、ASSETS と匿名ログインへの転送を確認する。反映後のエラーでは既に配信された可能性がある。自動再試行や自動ロールバックは行わず、稼働バージョンと Access を確認する。設定不備や権限不一致では Worker が目録、容量予約、B2、静的ファイルへのアクセスを拒否する。
 
 実データ投入前に、別途承認を得て隔離した試験バケットと目録で [疎通・復元試験](design.md) を行う。2人のログイン、第三者の拒否、共有解除、原本一致、8 MiB 転送時の CPU と実機の操作を確認する。試験用と本番の目録、鍵、バケットを混在させない。
+
+### 利用者の変更と復旧
+
+買い物リストと同じく、前後の空白を拒否し、ASCII の大文字を小文字に変換する。別名やドットを展開しない。正規化後に異なる2人を昇順に並べ、所有者 a と b を割り当てる。AUD とこの配列から得たハッシュが目録名となる。配列を反転しても目録と所有者は変わらない。メールと UUID を B2 キー、目録名、ログに残さない。
+
+Access の検証済み本人情報から得た UUID のハッシュを初回 API 利用時に各枠に固定する。同じメールを使う別 UUID、同一 UUID の別枠利用を拒否する。初回は本人がそれぞれログインし、共有前に両者の目録を確認する。
+
+旧 UUID 配列方式は本番未配信で、移行対象の実データはない。旧目録への自動フォールバックは行わない。メールの実変更や AUD 変更では別目録となり、古い原本や容量予約を引き継がない。変更・復元時はログインと書き込みを止め、旧目録、所有者、本人の同一性、容量、原本を照合してから別途承認した移行を行う。空の目録で運用を再開したり、枠の固定を削除して所有権を移したりしない。共有世代を更新してから本人のみで復元を検証する。

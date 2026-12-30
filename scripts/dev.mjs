@@ -103,13 +103,18 @@ export {Household} from "./worker.js"
 export default {async fetch(req,env){
  if(new URL(req.url).hostname!=="127.0.0.1")return new Response(null,{status:403})
  const user=${test ? 'req.headers.get("x-scenario") || "a"' : JSON.stringify(process.env.PHOTO_MEMBER === "b" ? "b" : "a")}
- const access={aud:user==="expired"?"old":"dev",async getIdentity(){return {user_uuid:user==="anonymous"?undefined:user}}}
+ const address=name=>[name,"example.invalid"].join("@")
+ const localName=user==="reassigned"?"a":user==="duplicate"?"b":user
+ const index=user==="b"?"2":user==="reassigned"?"3":"1"
+ const access={aud:user==="expired"?"old":"dev",async getIdentity(){return {email:user==="anonymous"?undefined:address(localName),user_uuid:index.repeat(8)+"-0000-4000-8000-"+index.repeat(12)}}}
+ const emails=["a","b"].map(address)
+ if(${test ? 'req.headers.has("x-reverse")' : "false"})emails.reverse()
  const space=${test ? 'req.headers.get("x-test-space") || "gallery"' : '"local"'}
- const HOUSEHOLD={getByName(name){return env.HOUSEHOLD.getByName(space==="local"?name:space)}}
+ const HOUSEHOLD={getByName(name){return env.HOUSEHOLD.getByName(space==="local"?JSON.stringify(["a","b"]):JSON.stringify([space,name]))}}
  let reads=0
  const OBJECTS={fetch(...args){reads++;return env.OBJECTS.fetch(...args)}}
  const SHARE_EPOCH=${test ? 'req.headers.get("x-test-epoch") ?? "initial"' : '"initial"'}
- const result=await worker.fetch(req,{...env,SHARE_EPOCH,OBJECTS,AUD:"dev",MEMBERS:["a","b"],HOUSEHOLD},{access})
+ const result=await worker.fetch(req,{...env,SHARE_EPOCH,OBJECTS,AUD:"dev",ACCESS_ALLOWED_EMAILS_JSON:JSON.stringify(emails),HOUSEHOLD},{access})
  result.headers.set("X-Mock-Reads",String(reads))
  return result
 }}`;
