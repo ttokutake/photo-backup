@@ -9,6 +9,9 @@ test("all routes enforce identity and current grants", async ({ request }) => {
     "/api/media/forest/original",
     "/api/media/forest/download",
   ]) {
+    const allowed = await request.get(path);
+    expect(allowed.status()).toBe(200);
+    expect(allowed.headers()["cache-control"]).toBe("private, no-store");
     for (const [scenario, status] of [
       ["anonymous", 401],
       ["expired", 401],
@@ -18,6 +21,7 @@ test("all routes enforce identity and current grants", async ({ request }) => {
         headers: { "x-scenario": scenario },
       });
       expect(response.status()).toBe(status);
+      expect(response.headers()["cache-control"]).toBe("private, no-store");
       expect(response.headers()["x-mock-reads"]).toBe("0");
     }
   }
@@ -28,6 +32,7 @@ test("all routes enforce identity and current grants", async ({ request }) => {
       headers: { "x-scenario": "revoked", Range: "bytes=0-3" },
     });
     expect(revoked.status()).toBe(404);
+    expect(revoked.headers()["cache-control"]).toBe("private, no-store");
     expect(revoked.headers()["x-mock-reads"]).toBe("0");
     expect((await request.get(`/api/media/night/${path}`)).status()).toBe(404);
   }
@@ -56,6 +61,7 @@ test("exact original and single range", async ({ request }) => {
     headers: { Range: "bytes=1024-66559" },
   });
   expect(part.status()).toBe(206);
+  expect(part.headers()["cache-control"]).toBe("private, no-store");
   expect(part.headers()["content-range"]).toBe(
     `bytes 1024-66559/${data.length}`,
   );
@@ -71,11 +77,15 @@ test("exact original and single range", async ({ request }) => {
     headers: { Range: "bytes=999999-" },
   });
   expect(invalid.status()).toBe(416);
+  expect(invalid.headers()["cache-control"]).toBe("private, no-store");
   expect(invalid.headers()["content-range"]).toBe(`bytes */${data.length}`);
   expect(invalid.headers()["x-mock-reads"]).toBe("0");
-  expect(
-    (await (await request.get("/api/media/dune/download")).body()).equals(data),
-  ).toBe(true);
+  for (const path of [url, "/api/media/dune/download"]) {
+    const full = await request.get(path);
+    expect(full.status()).toBe(200);
+    expect(full.headers()["cache-control"]).toBe("private, no-store");
+    expect((await full.body()).equals(data)).toBe(true);
+  }
 });
 test("mobile gallery, playback and transfer counts", async ({ page }) => {
   let since = performance.now();
@@ -84,9 +94,9 @@ test("mobile gallery, playback and transfer counts", async ({ page }) => {
   const nonMedia: Promise<number>[] = [];
 
   page.on("response", (response) => {
-    const headers = response.headers();
-    expect(headers["cache-control"]).toContain("no-store");
+    // WebKit may omit media headers in page events. Check those on HTTP responses above.
     if (!response.url().includes("/api/media/")) {
+      expect(response.headers()["cache-control"]).toContain("no-store");
       requests++;
       if (response.ok())
         nonMedia.push(response.body().then((body) => body.length));
