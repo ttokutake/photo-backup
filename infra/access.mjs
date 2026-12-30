@@ -240,18 +240,32 @@ export async function activeVersion(get, progress = {}, receipt) {
   // Only the dashboard placeholder observed before audit run 52742513690
   // may have assets. Both timestamps are server-assigned. A new upload or
   // a rollback creates a new version or deployment and cannot qualify.
-  const placeholder = failures.length === 1 && failures[0] === "ASSETS_BINDING";
+  const placeholder = failures.includes("ASSETS_BINDING");
   if (placeholder) {
-    progress.stage = "PLACEHOLDER_VERSION";
-    check(!receipt && predatesAudit(version.created_on));
-    progress.stage = "PLACEHOLDER_MIGRATION";
-    check(!Object.hasOwn(version, "migration_tag"));
-    progress.stage = "PLACEHOLDER_BINDINGS";
-    check(version.bindings.length === 3);
-    progress.stage = "PLACEHOLDER_ASSETS";
-    check(
-      version.bindings.some((b) => b.type === "assets" && b.name === "ASSETS"),
-    );
+    progress.stage = "PLACEHOLDER";
+    check(!receipt);
+    failures.splice(failures.indexOf("ASSETS_BINDING"), 1);
+    if (!predatesAudit(version.created_on))
+      failures.push("PLACEHOLDER_VERSION");
+    // Wrangler starts with no old tag for an omitted, null or empty tag.
+    // Never coerce other types or trim an existing migration identifier.
+    if (Object.hasOwn(version, "migration_tag")) {
+      const tag = version.migration_tag;
+      if (tag === null) progress.note?.("PLACEHOLDER_MIGRATION_NULL");
+      else if (tag === "") progress.note?.("PLACEHOLDER_MIGRATION_EMPTY");
+      else
+        failures.push(
+          tag === "v1"
+            ? "PLACEHOLDER_MIGRATION_V1"
+            : "PLACEHOLDER_MIGRATION_OTHER",
+        );
+    }
+    if (version.bindings.length !== 3) failures.push("PLACEHOLDER_BINDINGS");
+    if (
+      !version.bindings.some((b) => b?.type === "assets" && b.name === "ASSETS")
+    )
+      failures.push("PLACEHOLDER_ASSETS");
+    progress.pending = failures;
   } else {
     if (failures.length) progress.stage = failures.join(",");
     check(failures.length === 0);
@@ -280,13 +294,22 @@ export async function activeVersion(get, progress = {}, receipt) {
   const { result } = await get(
     "workers/scripts/photo-backup/deployments?per_page=1",
   );
-  const deployment = one(result.deployments);
+  const deployment = one(result?.deployments);
   const active = one(deployment?.versions);
-  check(active?.percentage === 100 && active.version_id === version.id);
   if (placeholder) {
-    progress.stage = "PLACEHOLDER_DEPLOYMENT";
-    check(predatesAudit(deployment.created_on));
-  }
+    if (!predatesAudit(deployment?.created_on))
+      failures.push("PLACEHOLDER_DEPLOYMENT");
+    if (!active) failures.push("PLACEHOLDER_TRAFFIC_SHAPE");
+    else {
+      if (active.percentage !== 100)
+        failures.push("PLACEHOLDER_TRAFFIC_PERCENT");
+      if (active.version_id !== version.id)
+        failures.push("PLACEHOLDER_TRAFFIC_VERSION");
+    }
+    progress.pending = [];
+    if (failures.length) progress.stage = failures.join(",");
+    check(failures.length === 0);
+  } else check(active?.percentage === 100 && active.version_id === version.id);
   return version.id;
 }
 // Only local literals reach the public log. Discard even the message and
@@ -300,12 +323,14 @@ class AuditFailure extends Error {
 export function auditFailureCode(error) {
   return error instanceof AuditFailure ? error.code : "INTERNAL";
 }
-export async function audit(env, request = fetch, trust = trusted) {
-  const progress = { stage: "INPUT", api: "" };
+export async function audit(env, request = fetch, trust = trusted, note) {
+  const progress = { stage: "INPUT", api: "", pending: [], note };
   try {
     return await inspect(env, request, trust, progress);
   } catch {
-    throw new AuditFailure(progress.stage + progress.api);
+    throw new AuditFailure(
+      [...progress.pending, progress.stage + progress.api].join(","),
+    );
   }
 }
 async function inspect(env, request, trust, progress) {
@@ -439,7 +464,9 @@ async function inspect(env, request, trust, progress) {
 if (import.meta.main) {
   try {
     const env = process.env;
-    const receipt = await audit(env);
+    const receipt = await audit(env, fetch, trusted, (code) =>
+      console.log(`ACCESS_AUDIT_${code}`),
+    );
     if (receipt.pin) console.log(`PHOTO_BACKUP_PIN=${receipt.pin}`);
     else
       for (const [key, value] of Object.entries(receipt))

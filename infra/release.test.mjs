@@ -91,7 +91,7 @@ function setup(ctx) {
       ]),
     ),
   };
-  const audit = (input, fetcher) => inspect(input, fetcher, trust);
+  const audit = (input, fetcher, note) => inspect(input, fetcher, trust, note);
   const secrets = ["B2_KEY_ID", "B2_APPLICATION_KEY"].map((name) => ({
     name,
     type: "secret_text",
@@ -659,7 +659,7 @@ test("diagnose simultaneous binding failures with only fixed codes and no extra 
         { name: "unknown", type: "assets" },
         { name: "extra", type: marker },
       ],
-      "ASSETS_BINDING,EXTRA_SECRET,OTHER_TYPE",
+      "EXTRA_SECRET,OTHER_TYPE,PLACEHOLDER_VERSION,PLACEHOLDER_BINDINGS,PLACEHOLDER_ASSETS,PLACEHOLDER_DEPLOYMENT",
     ],
     [[key, app, { name: marker, type: "secret_key" }], "OTHER_TYPE"],
   ]) {
@@ -670,7 +670,7 @@ test("diagnose simultaneous binding failures with only fixed codes and no extra 
       assert.ok(!JSON.stringify(error).includes(marker));
       return true;
     });
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, code.includes("PLACEHOLDER") ? 5 : 4);
   }
 });
 
@@ -775,4 +775,71 @@ test("post-deploy verifies the receipt, traffic, both B2 secrets, members, DO an
     );
     assert.ok(ran);
   }
+});
+
+test("empty dashboard tags are distinct from applied migrations and never bypass other checks", async (ctx) => {
+  const state = setup(ctx);
+  dashboard(state);
+  const { version, deployment, env, audit, request, calls } = state;
+  const manual = {
+    ...env,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_ACTOR: "ttokutake",
+    GITHUB_TRIGGERING_ACTOR: "ttokutake",
+    PHOTO_BACKUP_MODE: "",
+  };
+  for (const [tag, code] of [
+    [null, "PLACEHOLDER_MIGRATION_NULL"],
+    ["", "PLACEHOLDER_MIGRATION_EMPTY"],
+  ]) {
+    version.migration_tag = tag;
+    const notes = [];
+    calls.length = 0;
+    assert.deepEqual(
+      await audit(
+        { ...manual, PIN_CANDIDATE: "true", PHOTO_BACKUP_PIN: "" },
+        request,
+        (c) => notes.push(c),
+      ),
+      { pin: env.PHOTO_BACKUP_PIN },
+    );
+    assert.deepEqual(notes, [code]);
+    assert.equal(calls.length, 8);
+    assert.deepEqual(await audit(manual, request), {});
+    await state.authorize();
+  }
+  for (const tag of ["v1", crypto.randomUUID(), " ", false, 0, [], {}]) {
+    version.migration_tag = tag;
+    await assert.rejects(audit(env, request), {
+      code:
+        tag === "v1"
+          ? "PLACEHOLDER_MIGRATION_V1"
+          : "PLACEHOLDER_MIGRATION_OTHER",
+    });
+  }
+  version.migration_tag = "v1";
+  version.bindings[2].name = crypto.randomUUID();
+  version.bindings.push({ type: "plain_text", name: "AUD" });
+  deployment.created_on = "invalid";
+  deployment.versions[0] = { percentage: 25, version_id: crypto.randomUUID() };
+  const common =
+    "PLACEHOLDER_MIGRATION_V1,PLACEHOLDER_BINDINGS,PLACEHOLDER_ASSETS";
+  await assert.rejects(audit(env, request), {
+    code:
+      common +
+      ",PLACEHOLDER_DEPLOYMENT,PLACEHOLDER_TRAFFIC_PERCENT,PLACEHOLDER_TRAFFIC_VERSION",
+  });
+  await assert.rejects(
+    audit(env, (url, opt) =>
+      url.endsWith("deployments?per_page=1")
+        ? new Response(null, { status: 403 })
+        : request(url, opt),
+    ),
+    { code: `${common},ACTIVE_DEPLOYMENT_FORBIDDEN` },
+  );
+  version.migration_tag = null;
+  deployment.versions = [];
+  await assert.rejects(audit(env, request), {
+    code: "PLACEHOLDER_BINDINGS,PLACEHOLDER_ASSETS,PLACEHOLDER_DEPLOYMENT,PLACEHOLDER_TRAFFIC_SHAPE",
+  });
 });
