@@ -256,3 +256,29 @@ a:hover {
     padding: 0 8px;
   }
 }
+#folder {
+  width: 100%;
+  margin-bottom: 12px;
+}
+#backup .toolbar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+}
+#all {
+  width: 21px;
+  height: 21px;
+  accent-color: #18635a;
+}
+#pages {
+  margin-top: 10px;
+  font-size: 13px;
+}
+#destination {
+  display: inline;
+  padding: 0;
+}
+#total {
+  overflow-wrap: anywhere;
+}
