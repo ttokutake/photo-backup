@@ -86,6 +86,124 @@ function size(n: number) {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
   return n < 1e6 ? `${Math.ceil(n / 1000)} KB` : `${(n / 1e6).toFixed(1)} MB`;
 }
+class TransientFailure extends Error {
+  constructor(readonly after: string | null = null) {
+    super("一時的な通信エラー");
+  }
+}
+
+function retryDelay(attempt: number, after: string | null) {
+  const minimum = 1000 * 2 ** attempt;
+  if (!after) return minimum;
+  const requested = /^\d+$/.test(after)
+    ? Number(after) * 1000
+    : Date.parse(after) - Date.now();
+  return Number.isNaN(requested) ? minimum : Math.max(minimum, requested);
+}
+
+function waitForRetry(ms: number, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", cancel);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+async function upload(
+  file: File,
+  type: Format,
+  hashes: string[],
+  send: (path: string, body: BodyInit, method?: string) => Promise<Receipt>,
+  signal: AbortSignal,
+  describe: (text: string) => void,
+  acknowledge: (bytes: number) => void,
+) {
+  const manifest = JSON.stringify({
+    title: file.name,
+    type,
+    bytes: file.size,
+    hashes,
+  });
+  let id: string | undefined;
+  let confirmed = 0;
+  let pending: number | undefined;
+  let preview: Blob | undefined;
+  const confirmPart = (i: number) => {
+    acknowledge(Math.min(block, file.size - i * block));
+    confirmed = i + 1;
+    pending = undefined;
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // Always re-read the owner's receipt before repeating an uncertain PUT.
+      describe(
+        attempt ? "再試行 ・ 保存状況を確認中" : "保存済みの原本と照合中",
+      );
+      const start = await send("/api/uploads", manifest, "POST");
+      signal.throwIfAborted();
+      if (
+        typeof start.id !== "string" ||
+        !/^[a-z0-9-]+$/.test(start.id) ||
+        (id && id !== start.id) ||
+        typeof start.complete !== "boolean" ||
+        !Number.isInteger(start.next) ||
+        start.next > hashes.length ||
+        (!start.complete && start.next < confirmed)
+      )
+        throw Error("receipt");
+      if (pending !== undefined && (start.complete || start.next > pending))
+        confirmPart(pending);
+      if (start.complete) return id === undefined;
+      id = start.id;
+      confirmed = start.next;
+      const base = `/api/uploads/${id}/`;
+      for (let i = start.next; i < hashes.length; i++) {
+        const offset = i * block;
+        describe(
+          `送信中 ・ ${size(file.size)}（${i + 1}/${hashes.length}分割）`,
+        );
+        pending = i;
+        const receipt = await send(
+          base + i,
+          file.slice(offset, offset + block),
+        );
+        signal.throwIfAborted();
+        if (
+          receipt.id !== id ||
+          receipt.next !== i + 1 ||
+          receipt.complete !== false
+        )
+          throw Error("part");
+        confirmPart(i);
+      }
+      if (!preview) {
+        describe("サムネイルを作成中");
+        preview = await thumbnail(file, type);
+      }
+      describe("保存を確認中");
+      const finished = await send(`${base}finish`, preview);
+      signal.throwIfAborted();
+      if (finished.id !== id || finished.complete !== true)
+        throw Error("finish");
+      return false;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof TransientFailure) || attempt >= 3) throw error;
+      const delay = retryDelay(attempt, error.after);
+      if (delay > 60000) throw error;
+      describe(`${Math.ceil(delay / 1000)}秒後に再試行（${attempt + 1}/3）`);
+      await waitForRetry(delay, signal);
+    }
+  }
+}
+
 export function backup(
   find: <T extends HTMLElement>(selector: string) => T,
   member: () => string,
@@ -432,15 +550,24 @@ export function backup(
     ): Promise<Receipt> => {
       if (!signal.aborted && blocked()) checkConnection();
       signal.throwIfAborted();
-      const result = await fetch(path, {
-        method,
-        body,
-        headers: { "X-Photo-Member": who },
-        redirect: "error",
-        signal,
-      });
-      if (!result.ok) throw Error(String(result.status));
-      return result.json();
+      try {
+        const result = await fetch(path, {
+          method,
+          body,
+          headers: { "X-Photo-Member": who },
+          // A login redirect must not look like a transient network error.
+          redirect: "manual",
+          signal,
+        });
+        if ([408, 429, 500, 502, 503, 504].includes(result.status))
+          throw new TransientFailure(result.headers.get("Retry-After"));
+        if (!result.ok) throw Error(String(result.status));
+        return await result.json();
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof TypeError) throw new TransientFailure();
+        throw error;
+      }
     };
     const chosen = candidates.filter((c) => c.checked && !c.done);
     let processedBytes = 0,
@@ -494,44 +621,26 @@ export function backup(
           if (lastPercent !== percent) describe(`内容を確認中 ${percent}%`);
           lastPercent = percent;
         });
-        describe("保存済みの原本と照合中");
-        const start = await send(
-          "/api/uploads",
-          JSON.stringify({
-            title: file.name,
-            type,
-            bytes: file.size,
-            hashes: c.hashes,
-          }),
-          "POST",
-        );
-        signal.throwIfAborted();
-        if (!start.complete) {
-          const base = `/api/uploads/${start.id}/`;
-          for (let i = start.next; i < c.hashes.length; i++) {
-            const offset = i * block;
-            describe(
-              `送信中 ・ ${size(file.size)}（${i + 1}/${c.hashes.length}分割）`,
-            );
-            await send(base + i, file.slice(offset, offset + block));
-            signal.throwIfAborted();
-            const acknowledged = Math.min(block, file.size - offset);
+        const duplicate = await upload(
+          file,
+          type,
+          c.hashes,
+          send,
+          signal,
+          describe,
+          (acknowledged) => {
             c.sent = (c.sent ?? 0) + acknowledged;
             sent += acknowledged;
             updateVolume();
-          }
-          describe("サムネイルを作成中");
-          const preview = await thumbnail(file, type);
-          describe("保存を確認中");
-          await send(`${base}finish`, preview);
-          signal.throwIfAborted();
-        }
+          },
+        );
+        signal.throwIfAborted();
         c.done = true;
         c.checked = false;
         delete c.hashes;
-        c.status = start.complete ? "保存済み" : "完了";
+        c.status = duplicate ? "保存済み" : "完了";
         processedBytes += file.size;
-        if (start.complete) duplicates++;
+        if (duplicate) duplicates++;
         else saved++;
         const row = rows.get(c);
         if (row) {
@@ -555,7 +664,9 @@ export function backup(
               ? "一時停止しました"
               : c.status === "容量不足"
                 ? "容量不足のため停止しました"
-                : "処理に失敗しました。接続やファイルを確認してください。";
+                : error instanceof TransientFailure
+                  ? "自動再試行を停止しました。時間をおいて再開してください。"
+                  : "処理に失敗しました。接続やファイルを確認してください。";
         update(signal.aborted ? 0 : 1);
         break;
       }
