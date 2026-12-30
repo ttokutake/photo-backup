@@ -1,0 +1,180 @@
+import { spawnSync } from "node:child_process";
+import {
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual as equal } from "node:util";
+import { members } from "../server/config.ts";
+import { check, hash, login, scope, target, token } from "./access.mjs";
+
+function config(dir) {
+  const c = JSON.parse(readFileSync(join(dir, "wrangler.jsonc"), "utf8"));
+  check(
+    /^\d{4}-\d{2}-\d{2}$/.test(c.compatibility_date) &&
+      equal(c, {
+        name: "photo-backup",
+        main: "server/worker.ts",
+        compatibility_date: c.compatibility_date,
+        workers_dev: false,
+        preview_urls: false,
+        assets: {
+          directory: "./dist",
+          binding: "ASSETS",
+          run_worker_first: true,
+        },
+        durable_objects: {
+          bindings: [{ name: "HOUSEHOLD", class_name: "Household" }],
+        },
+        migrations: [{ tag: "v1", new_sqlite_classes: ["Household"] }],
+      }),
+  );
+  return c;
+}
+export function manifest(dir, isolated = false) {
+  const list = (name) => {
+    const p = join(dir, name);
+    check(lstatSync(p).isDirectory());
+    return readdirSync(p).sort();
+  };
+  if (isolated) {
+    check(
+      equal(list("."), ["bundle", "dist", "wrangler.jsonc"]) &&
+        equal(list("bundle"), ["worker.js"]),
+    );
+  }
+  check(
+    equal(list("dist"), [
+      "assets",
+      "icon-180.png",
+      "icon-192.png",
+      "icon-512.png",
+      "index.html",
+      "manifest.webmanifest",
+    ]),
+  );
+  const assets = list("dist/assets");
+  check(
+    assets.length === 2 &&
+      ["js", "css"].every((ext) =>
+        assets.some(
+          (name) =>
+            /^index-[\w-]+\.(css|js)$/.test(name) && name.endsWith(`.${ext}`),
+        ),
+      ),
+  );
+  const files = [
+    "bundle/worker.js",
+    "wrangler.jsonc",
+    ...list("dist")
+      .filter((n) => n !== "assets")
+      .map((n) => `dist/${n}`),
+    ...assets.map((n) => `dist/assets/${n}`),
+  ];
+  const digest = hash(
+    JSON.stringify(
+      files.map((name) => {
+        const path = join(dir, name);
+        check(lstatSync(path).isFile());
+        return [name, hash(readFileSync(path))];
+      }),
+    ),
+  );
+  config(dir);
+  return digest;
+}
+export async function publish(env, execute = spawnSync, request = fetch) {
+  const t = target(env);
+  const dir = join(env.RUNNER_TEMP, "release");
+  const ids = members(env.MEMBERS);
+  check(
+    env.PHOTO_BACKUP_MODE === "publish" &&
+      ids &&
+      token(env.CLOUDFLARE_API_TOKEN) &&
+      scope(env, env.AUDIENCE, env.TIME) === env.SCOPE &&
+      manifest(dir, true) === env.MANIFEST,
+  );
+  await login(t.host, request);
+  const age = Date.now() - Number(env.TIME);
+  check(age >= 0 && age < 300000);
+  const home = mkdtempSync(join(env.RUNNER_TEMP, "private-"));
+  try {
+    const path = join(home, "bindings.json");
+    writeFileSync(path, JSON.stringify({ MEMBERS: JSON.stringify(ids) }), {
+      flag: "wx",
+      mode: 0o600,
+    });
+    const { B2_BUCKET, B2_REGION, SHARE_EPOCH } = t;
+    const settings = {
+      ...config(dir),
+      workers_dev: true,
+      vars: {
+        B2_BUCKET,
+        B2_REGION,
+        SHARE_EPOCH,
+        AUD: `sha256:${env.AUDIENCE}`,
+      },
+    };
+    writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify(settings));
+    const result = execute(
+      join(env.RUNNER_TEMP, "cli/node_modules/.bin/wrangler"),
+      [
+        "deploy",
+        "bundle/worker.js",
+        "--no-bundle",
+        "--config",
+        "wrangler.jsonc",
+        "--secrets-file",
+        path,
+        "--message",
+        `main ${env.GITHUB_SHA}`,
+      ],
+      {
+        cwd: dir,
+        stdio: ["ignore", "pipe", "ignore"],
+        encoding: "utf8",
+        timeout: 180000,
+        env: {
+          PATH: env.PATH,
+          HOME: home,
+          TMPDIR: home,
+          CI: "true",
+          WRANGLER_WRITE_LOGS: "false",
+          WRANGLER_SEND_METRICS: "false",
+          CLOUDFLARE_ACCOUNT_ID: env.CLOUDFLARE_ACCOUNT_ID,
+          CLOUDFLARE_API_TOKEN: env.CLOUDFLARE_API_TOKEN,
+        },
+      },
+    );
+    check(
+      !result.error &&
+        result.status === 0 &&
+        /^Current Version ID: [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[ \t]*$/m.test(
+          result.stdout,
+        ) &&
+        /^env\.HOUSEHOLD \(Household\)\s+Durable Object/m.test(result.stdout) &&
+        /^env\.ASSETS\s+Assets/m.test(result.stdout),
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+  await login(t.host, request);
+}
+if (import.meta.main) {
+  if (process.argv[2] === "manifest") console.log(manifest("."));
+  else if (process.argv[2] === "publish") {
+    try {
+      await publish(process.env);
+      console.log("Version receipt, bindings and anonymous login confirmed");
+    } catch {
+      console.error(
+        "Release unconfirmed. Check active version before any retry.",
+      );
+      process.exitCode = 1;
+    }
+  } else process.exitCode = 1;
+}

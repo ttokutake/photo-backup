@@ -223,6 +223,14 @@ async function loadPage(append: boolean) {
     if (signal.aborted) return;
     const who = result.headers.get("X-Photo-Member");
     if (!who || (append && who !== member)) throw Error();
+    const storage = result.headers.get("X-Photo-Storage");
+    if (storage !== "local" && storage !== "b2") throw Error();
+    find("header small").textContent =
+      storage === "local" ? "合成データ" : "B2";
+    find("#destination").textContent =
+      storage === "local"
+        ? "ローカル試験用です。合成データだけを選んでください。"
+        : "開始すると非公開の B2 に送信します。";
     member = who;
     cursor = result.headers.get("X-Next") ?? "";
     more.hidden = !cursor;

@@ -18,7 +18,7 @@ flowchart LR
 
 server/household.ts が権限・進捗・目録、server/library.ts が表示情報と Range、server/worker.ts が認証と HTTP、src が画面を担当する。全経路で Access の audience と identity を検証し、許可した2人に限定する。未認証は401、対象外の利用者は403。項目は所有者か明示した共有先だけに許可し、隠した項目と未知の ID はともに404。縮小画像、原本、保存、各 Range で判定を繰り返す。単一区間を正規化し、範囲外・複数区間は416。上流のステータス、長さ、Content-Range が違えば502。Worker は本体を一括展開しない。
 
-将来は Cloudflare Access を全経路で必須とし、ポリシーと夫婦2人の紐付けを配信前に監査する。Worker だけが非公開 B2 US West を読む。署名付き GET はコピーで認証を迂回できるため公開しない。外部共有リンクも作らない。将来の保存容量は2人で合計100 GBを目安とし、Workers Free の範囲を守る。現状は実 B2 や課金設定を使わない。
+将来は Cloudflare Access を全経路で必須とし、対象アプリのポリシー参照を監査し、固定した2人の識別子を Worker で毎回照合する。Worker だけが非公開 B2 US West を読む。署名付き GET はコピーで認証を迂回できるため公開しない。外部共有リンクも作らない。将来の保存容量は2人で合計100 GBを目安とし、Workers Free の範囲を守る。現状は実 B2 や課金設定を使わない。
 
 ## 保存方式の選択
 

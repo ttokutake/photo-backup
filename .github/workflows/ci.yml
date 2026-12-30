@@ -8,6 +8,7 @@ permissions:
   contents: read
 
 env:
+  WRANGLER_VERSION: "4.176.0"
   WRANGLER_SEND_METRICS: "false"
 
 concurrency:
@@ -16,6 +17,8 @@ concurrency:
 
 jobs:
   verify:
+    outputs:
+      manifest: ${{ steps.verified.outputs.manifest }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -34,18 +37,96 @@ jobs:
       - run: pnpm check
       - run: pnpm test
       - run: pnpm dev:seed
+      - name: Check production gates with synthetic data
+        run: |
+          bash infra/check-main.test.sh
+          node infra/release.test.mjs
+          test "$(node -p "require('./package.json').devDependencies.wrangler")" = "$WRANGLER_VERSION"
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps webkit
       - name: Compare dry-run inputs and test with Chrome and WebKit
+        id: verified
         run: |
-          sha256sum bundle/worker.js dist/index.html dist/assets/* dist/*.png dist/manifest.webmanifest wrangler.jsonc > "$RUNNER_TEMP/manifest"
+          digest=$(node infra/release.mjs manifest)
           pnpm exec wrangler deploy bundle/worker.js --no-bundle --config wrangler.jsonc --dry-run --outdir "$RUNNER_TEMP/roundtrip"
           cmp bundle/worker.js "$RUNNER_TEMP/roundtrip/worker.js"
           pnpm test:e2e
-          sha256sum -c "$RUNNER_TEMP/manifest"
+          test "$(node infra/release.mjs manifest)" = "$digest"
+          echo "manifest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: &production >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.ref_protected && github.run_attempt == '1' &&
+          github.repository == 'ttokutake/photo-backup' &&
+          github.repository_id == '1517742452' && vars.PHOTO_BACKUP_MODE == 'publish'
+        with:
+          name: worker-${{ github.sha }}
+          path: |
+            bundle/worker.js
+            dist/
+            wrangler.jsonc
+          if-no-files-found: error
+          retention-days: 1
       # Keep the review mandatory even if a preceding browser test fails.
       - name: Review dependency changes
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+
+  audit:
+    needs: verify
+    if: *production
+    permissions: &read
+      actions: read
+      checks: read
+      contents: read
+    uses: ./.github/workflows/access-audit.yml
+    with:
+      manifest: ${{ needs.verify.outputs.manifest }}
+
+  publish:
+    needs: [verify, audit]
+    if: *production
+    concurrency:
+      group: photo-backup-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: *read
+    environment: cloudflare-production
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            infra
+            server/config.ts
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Prepare Wrangler before exposing credentials
+        run: npm install --prefix "$RUNNER_TEMP/cli" --ignore-scripts --min-release-age=3 --no-audit --no-fund "wrangler@$WRANGLER_VERSION"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: worker-${{ github.sha }}
+          path: ${{ runner.temp }}/release
+      - id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash infra/check-main.sh
+      - name: Publish only the audited release
+        env:
+          PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
+          MANIFEST: ${{ needs.verify.outputs.manifest }}
+          AUDIENCE: ${{ needs.audit.outputs.audience }}
+          TIME: ${{ needs.audit.outputs.time }}
+          SCOPE: ${{ needs.audit.outputs.scope }}
+          TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PHOTO_BACKUP_TARGET: ${{ vars.PHOTO_BACKUP_TARGET }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
+          MEMBERS: ${{ secrets.MEMBERS }}
+        run: node infra/release.mjs publish
