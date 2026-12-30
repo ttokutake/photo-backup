@@ -17,7 +17,7 @@ const viewer = find("#viewer");
 const download = find<HTMLAnchorElement>("a");
 const filters = document.querySelectorAll<HTMLButtonElement>("nav button");
 let member = "";
-const resetBackup = backup(find, () => member, refresh);
+const picker = backup(find, () => member, refresh);
 const share = find<HTMLButtonElement>("#share");
 let filter = 0;
 let items: Media[] = [];
@@ -179,11 +179,10 @@ function populate(data: Media[]) {
   }
   render();
 }
-function clear() {
+function clear(preservePicker = false) {
   pending?.abort();
   member = "";
-  resetBackup();
-  find<HTMLButtonElement>("#pick").disabled = true;
+  picker.clear(preservePicker);
   dialog.close();
   release();
   gallery.replaceChildren();
@@ -206,8 +205,8 @@ async function refresh() {
   return loadPage(false);
 }
 more.onclick = () => loadPage(true);
-async function loadPage(append: boolean) {
-  if (!append) clear();
+async function loadPage(append: boolean, preservePicker = false) {
+  if (!append) clear(preservePicker);
   more.disabled = true;
   if (document.hidden) return;
   pending = new AbortController();
@@ -235,7 +234,7 @@ async function loadPage(append: boolean) {
     cursor = result.headers.get("X-Next") ?? "";
     more.hidden = !cursor;
     more.disabled = false;
-    find<HTMLButtonElement>("#pick").disabled = !member;
+    if (!append) picker.ready();
     items.push(...data);
     populate(data);
     if (!selection.hidden) updateSelection();
@@ -251,7 +250,7 @@ async function loadPage(append: boolean) {
   }
 }
 retry.onclick = refresh;
-document.addEventListener("visibilitychange", refresh);
-window.addEventListener("pagehide", clear);
+document.addEventListener("visibilitychange", () => loadPage(false, true));
+window.addEventListener("pagehide", () => clear());
 refresh();
 find("#reload").onclick = () => location.reload();

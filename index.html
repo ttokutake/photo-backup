@@ -15,10 +15,15 @@
 <main>
 <div class="toolbar"><h1>ライブラリ</h1><button type="button" id="pick" disabled>＋ 追加</button><button type="button" id="select" disabled>選択</button></div>
 <input id="files" type="file" accept="image/*,video/*" multiple hidden>
+<input id="directory" type="file" webkitdirectory multiple hidden>
+<button type="button" id="folder" hidden disabled>フォルダから一括追加</button>
 <div id="backup" hidden>
 <h2>バックアップする項目</h2>
 <p><span id="destination"></span>再開には同じファイルを選び直せます。</p>
+<div class="toolbar"><label><input type="checkbox" id="all">全選択</label><button type="button" id="clearFiles">候補をクリア</button></div>
+<p id="excluded" aria-live="polite"></p>
 <div id="candidates"></div>
+<div class="toolbar" id="pages" hidden><button type="button" id="backPage">前へ</button><b id="range"></b><button type="button" id="nextPage">次へ</button></div>
 <progress id="progress" aria-label="バックアップの進捗" hidden></progress>
 <p id="total" aria-live="polite"></p>
 <div class="toolbar"><button type="button" id="dismiss">取り消す</button><button type="button" id="begin">バックアップ開始</button></div>

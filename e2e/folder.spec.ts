@@ -1,0 +1,172 @@
+import { randomUUID } from "node:crypto";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+
+test("folder selection is recursive, additive, private until start and content-deduplicated", async ({
+  page,
+  request,
+  baseURL,
+}, info) => {
+  const folder = info.outputPath("DCIM");
+  const pictures = info.outputPath("Pictures");
+  mkdirSync(join(folder, "Camera", "nested"), { recursive: true });
+  mkdirSync(pictures);
+  copyFileSync(
+    "tests/fixtures/night.jpg",
+    join(folder, "Camera", "sample.jpg"),
+  );
+  copyFileSync(
+    "tests/fixtures/dune.mp4",
+    join(folder, "Camera", "nested", "video.mp4"),
+  );
+  copyFileSync("tests/fixtures/night.jpg", join(pictures, "copy.jpg"));
+  writeFileSync(join(folder, "empty.jpg"), "");
+  writeFileSync(join(folder, "notes.txt"), "private");
+  const space = { "x-test-space": randomUUID() };
+  await page.setExtraHTTPHeaders(space);
+  const writes: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() !== "GET") writes.push(new URL(req.url()).pathname);
+  });
+  await page.goto("/");
+  const button = page.getByRole("button", { name: "フォルダから一括追加" });
+  const open = page.waitForEvent("filechooser");
+  await button.click();
+  const picker = await open;
+  await picker.setFiles(folder);
+  await expect(page.locator("#total")).toHaveText("2件 ・ 269 KB");
+  await expect(page.locator("#excluded")).toContainText("対象外 2件");
+  await expect(page.locator("#all")).toBeChecked();
+  await page.getByLabel(/nested\/video.mp4/).uncheck();
+  const second = page.waitForEvent("filechooser");
+  await button.click();
+  await (await second).element().dispatchEvent("cancel");
+  await expect(page.locator("#total")).toContainText("1件");
+  await page.locator("#directory").setInputFiles(pictures);
+  await expect(page.locator("#candidates :checked")).toHaveCount(2);
+  await expect(page.getByLabel(/video.mp4/)).not.toBeChecked();
+  expect(writes).toEqual([]);
+  await page.locator("#begin").click();
+  await expect(page.locator("#total")).toHaveText("完了・保存済み 2件", {
+    timeout: 12000,
+  });
+  await expect(page.locator("#candidates span").last()).toHaveText("保存済み");
+  expect(writes).toHaveLength(4);
+  expect(writes.filter((p) => p === "/api/uploads")).toHaveLength(2);
+  const id = writes[1].split("/")[3];
+  const url = `${baseURL}/api/media/${id}/original`;
+  expect(
+    (
+      await request.get(url, { headers: { ...space, "x-scenario": "b" } })
+    ).status(),
+  ).toBe(404);
+  await page.locator("#clearFiles").click();
+  await expect(page.locator("#backup")).toBeHidden();
+  await expect(page.locator("#folder")).toBeEnabled();
+  await page.locator("#directory").setInputFiles(folder);
+  await expect(page.locator("#candidates :checked")).toHaveCount(2);
+});
+test("large selections keep a bounded page and do not open file bodies", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.locator("#folder")).toBeEnabled();
+  const measure = await page.evaluate(() => {
+    const input = document.querySelector<HTMLInputElement>("#directory");
+    if (!input) throw Error();
+    const data = new DataTransfer();
+    const bytes = new Blob(["x".repeat(1024)]);
+    for (let i = 0; i < 5000; i++)
+      data.items.add(new File([bytes], `${i}.jpg`, { type: "image/jpeg" }));
+    input.files = data.files;
+    let reads = 0;
+    for (const method of ["slice", "arrayBuffer", "stream", "text"] as const) {
+      Object.defineProperty(Blob.prototype, method, {
+        value() {
+          reads++;
+          throw Error("Unexpected read");
+        },
+      });
+    }
+    const start = performance.now();
+    input.dispatchEvent(new Event("change"));
+    const rows = document.querySelectorAll("#candidates label").length;
+    const width = document.documentElement.scrollWidth;
+    return {
+      ms: performance.now() - start,
+      rows,
+      reads,
+      overflow: width > innerWidth,
+    };
+  });
+  console.log("folder selection", measure);
+  expect(measure).toMatchObject({ rows: 50, reads: 0, overflow: false });
+  await expect(page.locator("#total")).toHaveText("5000件 ・ 5.1 MB");
+  await page.locator("#candidates input").first().uncheck();
+  await page.locator("#nextPage").click();
+  await expect(page.locator("#range")).toContainText("51–100");
+  await page.locator("#backPage").click();
+  await expect(page.locator("#candidates input").first()).not.toBeChecked();
+  await page.locator("#all").check();
+  await expect(page.locator("#total")).toContainText("5000件");
+  await page.locator("#all").uncheck();
+  await expect(page.locator("#begin")).toBeDisabled();
+});
+
+test("empty and unsupported selections never enable backup", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.locator("#folder")).toBeEnabled();
+  await page.locator("#directory").dispatchEvent("change");
+  await expect(page.locator("#excluded")).toContainText("ありません");
+  await expect(page.locator("#begin")).toBeDisabled();
+  await page.locator("#files").setInputFiles({
+    name: "notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("ignored"),
+  });
+  await expect(page.locator("#excluded")).toContainText("対象外 1件");
+  await expect(page.locator("#begin")).toBeDisabled();
+  await page.locator("#dismiss").click();
+  await expect(page.locator("#candidates label")).toHaveCount(0);
+});
+
+test("unsupported directory picker leaves the regular picker available", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(HTMLInputElement.prototype, "webkitdirectory");
+  });
+  await page.goto("/");
+  await expect(page.locator("#pick")).toBeEnabled();
+  await expect(page.locator("#folder")).toBeHidden();
+  await page.locator("#files").setInputFiles("tests/fixtures/night.jpg");
+  await expect(page.locator("#all")).toBeChecked();
+});
+
+test("returning from a picker keeps exclusions only for the same authenticated member", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.locator("#pick")).toBeEnabled();
+  await page.locator("#files").setInputFiles("tests/fixtures/night.jpg");
+  await page.locator("#all").uncheck();
+  for (const user of ["a", "b"]) {
+    const opening = page.waitForEvent("filechooser");
+    await page.locator("#pick").click();
+    const chooser = await opening;
+    await page.setExtraHTTPHeaders({ "x-scenario": user });
+    await page.evaluate(() =>
+      document.dispatchEvent(new Event("visibilitychange")),
+    );
+    await expect(page.locator("#pick")).toBeEnabled();
+    if (user === "a") await chooser.element().dispatchEvent("cancel");
+    else await chooser.setFiles("tests/fixtures/night.jpg");
+    await expect(page.locator("#candidates label")).toHaveCount(
+      user === "a" ? 1 : 0,
+    );
+    if (user === "a") await expect(page.locator("#begin")).toBeDisabled();
+  }
+});
