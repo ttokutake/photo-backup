@@ -173,6 +173,55 @@ function week(value) {
       168 * 3600
   );
 }
+// Report all mismatches in one pass. Never use upstream strings as labels,
+// inspect secret values, or substitute the env map for the bindings array.
+function bindingFailures(version) {
+  const failures = new Set();
+  const labels = new Map([
+    ["B2_KEY_ID", "KEY_ID"],
+    ["B2_APPLICATION_KEY", "APP_KEY"],
+    ["ACCESS_ALLOWED_EMAILS_JSON", "MEMBERS"],
+  ]);
+  const seen = new Set();
+  const rows = version.bindings;
+  if (!Array.isArray(rows)) {
+    failures.add(
+      Object.hasOwn(version, "bindings") ? "BINDINGS_SHAPE" : "BINDINGS_ABSENT",
+    );
+  } else {
+    if (!rows.length) failures.add("BINDINGS_EMPTY");
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) {
+        failures.add("BINDING_SHAPE");
+        continue;
+      }
+      const { name, type } = row;
+      if (typeof name !== "string" || !name) {
+        failures.add("BINDING_NAME");
+        continue;
+      }
+      const label = labels.get(name);
+      if (seen.has(name)) failures.add(`${label ?? "OTHER"}_DUPLICATE`);
+      seen.add(name);
+      if (label) {
+        if (type !== "secret_text") failures.add(`${label}_TYPE`);
+        if (Object.hasOwn(row, "text")) failures.add(`${label}_TEXT_FIELD`);
+      } else if (type === "secret_text") failures.add("EXTRA_SECRET");
+      else if (type === "assets") failures.add("ASSETS_BINDING");
+      else if (!["plain_text", "durable_object_namespace"].includes(type))
+        failures.add("OTHER_TYPE");
+    }
+    if (!seen.has("B2_KEY_ID")) failures.add("KEY_ID_MISSING");
+    if (!seen.has("B2_APPLICATION_KEY")) failures.add("APP_KEY_MISSING");
+  }
+  if (
+    failures.size &&
+    (!Array.isArray(rows) || !rows.length) &&
+    Object.hasOwn(version, "env")
+  )
+    failures.add("ENV_FIELD");
+  return [...failures].sort();
+}
 // Only local literals reach the public log. Discard even the message and
 // cause of transport and parsing errors, which can contain private data.
 class AuditFailure extends Error {
@@ -310,19 +359,10 @@ async function inspect(env, request, trust, progress) {
     "workers/workers/photo-backup/versions/latest",
   );
   check(typeof version.id === "string" && uuid.test(version.id));
-  progress.stage = "SECRET_NAMES";
-  const required = ["B2_KEY_ID", "B2_APPLICATION_KEY"];
-  const names = new Set();
-  check(Array.isArray(version.bindings));
-  for (const binding of version.bindings) {
-    const { name, type } = binding;
-    check(typeof name === "string" && name && !names.has(name));
-    names.add(name);
-    if ([...required, "ACCESS_ALLOWED_EMAILS_JSON"].includes(name))
-      check(type === "secret_text" && !Object.hasOwn(binding, "text"));
-    else check(["plain_text", "durable_object_namespace"].includes(type));
-  }
-  check(required.every((name) => names.has(name)));
+  progress.stage = "BINDINGS";
+  const failures = bindingFailures(version);
+  if (failures.length) progress.stage = failures.join(",");
+  check(failures.length === 0);
   // The latest upload may be staged or rolled back. The first deployment
   // is the one serving traffic. Require a single version at 100%.
   progress.stage = "ACTIVE_DEPLOYMENT";
@@ -353,7 +393,8 @@ if (import.meta.main) {
       "Worker, Access binding, B2 secret names and anonymous login confirmed",
     );
   } catch (error) {
-    console.error(`ACCESS_AUDIT_${auditFailureCode(error)}`);
+    for (const code of auditFailureCode(error).split(","))
+      console.error(`ACCESS_AUDIT_${code}`);
     process.exitCode = 1;
   }
 }

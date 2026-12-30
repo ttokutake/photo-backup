@@ -532,7 +532,7 @@ test("audit failures expose only a local stage and bounded API category", async 
     [app, "policies", [], "APP_LIST_POLICY"],
     [app.policies[0], "id", app.id, "POLICY_REFERENCE"],
     [app, "allowed_idps", [app.id], "IDP_REFERENCE"],
-    [secrets[0], "name", privateText, "SECRET_NAMES"],
+    [secrets[0], "name", privateText, "EXTRA_SECRET,KEY_ID_MISSING"],
   ]) {
     const old = object[key];
     object[key] = value;
@@ -566,19 +566,6 @@ test("only the single active version qualifies", async (ctx) => {
   }
   deployment.versions = [first];
   const bindingsBefore = version.bindings;
-  for (const bindings of [
-    null,
-    [],
-    [bindingsBefore[0]],
-    [...bindingsBefore, bindingsBefore[0]],
-    [{ ...bindingsBefore[0], type: "plain_text" }, bindingsBefore[1]],
-    [{ ...bindingsBefore[0], text: "unexpected" }, bindingsBefore[1]],
-    [...bindingsBefore, { type: "secret_text", name: "EXTRA" }],
-    [...bindingsBefore, { type: "secret_key", name: "OTHER" }],
-  ]) {
-    version.bindings = bindings;
-    await assert.rejects(audit(env, request), { code: "SECRET_NAMES" });
-  }
   version.bindings = [
     ...bindingsBefore,
     { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
@@ -598,4 +585,61 @@ test("only the single active version qualifies", async (ctx) => {
       ),
       { code },
     );
+});
+
+test("diagnose simultaneous binding failures with only fixed codes and no extra requests", async (ctx) => {
+  const { env, version, audit, request, calls } = setup(ctx);
+  const [key, app] = version.bindings;
+  const member = { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" };
+  const other = { name: "unknown", type: "plain_text" };
+  const marker = crypto.randomUUID();
+  version.env = {};
+  for (const [bindings, code] of [
+    [undefined, "BINDINGS_ABSENT,ENV_FIELD"],
+    [null, "BINDINGS_SHAPE,ENV_FIELD"],
+    [[], "APP_KEY_MISSING,BINDINGS_EMPTY,ENV_FIELD,KEY_ID_MISSING"],
+    [[key], "APP_KEY_MISSING"],
+    [[app], "KEY_ID_MISSING"],
+    [
+      [key, app, key, app, member, member, other, other],
+      "APP_KEY_DUPLICATE,KEY_ID_DUPLICATE,MEMBERS_DUPLICATE,OTHER_DUPLICATE",
+    ],
+    [
+      [
+        { ...key, type: "plain_text", text: marker },
+        { ...app, type: "secret_key" },
+        { ...member, type: marker },
+      ],
+      "APP_KEY_TYPE,KEY_ID_TEXT_FIELD,KEY_ID_TYPE,MEMBERS_TYPE",
+    ],
+    [
+      [
+        { ...key, text: null },
+        { ...app, text: "" },
+        { ...member, text: marker },
+      ],
+      "APP_KEY_TEXT_FIELD,KEY_ID_TEXT_FIELD,MEMBERS_TEXT_FIELD",
+    ],
+    [[key, app, null, {}, []], "BINDING_NAME,BINDING_SHAPE"],
+    [
+      [
+        key,
+        app,
+        { name: marker, type: "secret_text" },
+        { name: "unknown", type: "assets" },
+        { name: "extra", type: marker },
+      ],
+      "ASSETS_BINDING,EXTRA_SECRET,OTHER_TYPE",
+    ],
+    [[key, app, { name: marker, type: "secret_key" }], "OTHER_TYPE"],
+  ]) {
+    version.bindings = bindings;
+    calls.length = 0;
+    await assert.rejects(audit(env, request), (error) => {
+      assert.equal(auditFailureCode(error), code);
+      assert.ok(!JSON.stringify(error).includes(marker));
+      return true;
+    });
+    assert.equal(calls.length, 4);
+  }
 });
