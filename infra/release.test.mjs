@@ -96,6 +96,10 @@ function setup(ctx) {
     name,
     type: "secret_text",
   }));
+  const version = { id: id(), bindings: secrets };
+  const deployment = {
+    versions: [{ version_id: version.id, percentage: 100 }],
+  };
   const calls = [];
   const request = async (url, opt) => {
     calls.push(url);
@@ -120,7 +124,11 @@ function setup(ctx) {
       ["workers/workers/photo-backup", w],
       ["access/apps?page=1&per_page=50", [app]],
       [`access/apps/${app.id}`, app],
-      ["workers/scripts/photo-backup/secrets", secrets],
+      ["workers/workers/photo-backup/versions/latest", version],
+      [
+        "workers/scripts/photo-backup/deployments?per_page=1",
+        { deployments: [deployment] },
+      ],
     ]).get(url.slice(prefix.length));
     assert.ok(url.startsWith(prefix) && result);
     return Response.json({
@@ -141,6 +149,8 @@ function setup(ctx) {
     w,
     app,
     secrets,
+    version,
+    deployment,
     request,
     calls,
     authorize,
@@ -152,7 +162,7 @@ function setup(ctx) {
 test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
   const { env, app, dir, request, authorize, calls, publish } = setup(ctx);
   await authorize();
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 8);
   const expected = env.ACCESS_ALLOWED_EMAILS_JSON;
   env.ACCESS_ALLOWED_EMAILS_JSON = JSON.stringify(
     JSON.parse(expected).reverse(),
@@ -181,7 +191,7 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
     request,
   );
   assert.equal(existsSync(path), false);
-  assert.equal(calls.length, 14);
+  assert.equal(calls.length, 15);
 });
 test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   const { w, env, app, secrets, request, t, audit } = setup(ctx);
@@ -287,7 +297,7 @@ test("only a manual initial audit with publishing off can produce a digest, neve
   const candidate = await audit(initial, request);
   assert.deepEqual(candidate, { pin: env.PHOTO_BACKUP_PIN });
   assert.match(candidate.pin, /^[a-f0-9]{64}$/);
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 8);
   for (const [obj, key, value] of [
     [app.policies[0], "id", crypto.randomUUID()],
     [app, "allowed_idps", [crypto.randomUUID()]],
@@ -536,5 +546,56 @@ test("audit failures expose only a local stage and bounded API category", async 
   assert.deepEqual(await audit(initial, request), {
     pin: env.PHOTO_BACKUP_PIN,
   });
-  assert.equal(calls.length, 7);
+  assert.equal(calls.length, 8);
+});
+test("only the single active version qualifies", async (ctx) => {
+  const { env, version, deployment, audit, request } = setup(ctx);
+  const first = deployment.versions[0];
+  for (const versions of [
+    [],
+    [
+      { ...first, percentage: 50 },
+      { version_id: crypto.randomUUID(), percentage: 50 },
+    ],
+    [{ ...first, percentage: "100" }],
+    [{ ...first, percentage: 90 }],
+    [{ ...first, version_id: crypto.randomUUID() }],
+  ]) {
+    deployment.versions = versions;
+    await assert.rejects(audit(env, request), { code: "ACTIVE_DEPLOYMENT" });
+  }
+  deployment.versions = [first];
+  const bindingsBefore = version.bindings;
+  for (const bindings of [
+    null,
+    [],
+    [bindingsBefore[0]],
+    [...bindingsBefore, bindingsBefore[0]],
+    [{ ...bindingsBefore[0], type: "plain_text" }, bindingsBefore[1]],
+    [{ ...bindingsBefore[0], text: "unexpected" }, bindingsBefore[1]],
+    [...bindingsBefore, { type: "secret_text", name: "EXTRA" }],
+    [...bindingsBefore, { type: "secret_key", name: "OTHER" }],
+  ]) {
+    version.bindings = bindings;
+    await assert.rejects(audit(env, request), { code: "SECRET_NAMES" });
+  }
+  version.bindings = [
+    ...bindingsBefore,
+    { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
+    { name: "HOUSEHOLD", type: "durable_object_namespace" },
+    { name: "AUD", type: "plain_text" },
+  ];
+  await audit(env, request);
+  for (const [path, code] of [
+    ["/versions/latest", "LATEST_VERSION_FORBIDDEN"],
+    ["deployments?per_page=1", "ACTIVE_DEPLOYMENT_FORBIDDEN"],
+  ])
+    await assert.rejects(
+      audit(env, (url, opt) =>
+        url.endsWith(path)
+          ? new Response(null, { status: 403 })
+          : request(url, opt),
+      ),
+      { code },
+    );
 });

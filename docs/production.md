@@ -69,7 +69,7 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 初回も上記を照合し、アカウント、ホスト、Worker ID、アプリ ID、AUD、ポリシー ID、IdP ID の組全体の SHA-256 だけを候補として表示する。監査用の権限で GitHub 設定を書き換えない。固定後は値の不一致、未登録、両環境の設定差異で配信を止める。候補は配信の承認には使えない。
 
-Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には登録しない。監査は名前と型だけを確認する。B2 への疎通や鍵の有効性は判定しない。
+Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には登録しない。監査は最新バージョンの両方の名前と型（`secret_text`）を確認し、そのバージョンだけがトラフィックの100%を受けていることを照合する。未配信の新版がある場合や段階配信中は停止する。B2 への疎通や鍵の有効性は判定しない。
 
 読み取りトークンだけで Production Access audit を main から手動実行する。指定 Worker と単一アプリの紐付け、唯一の Allow 参照と IdP、AUD、匿名 GET がログインへ転送されることを確認する。ポリシー本体や会員を問い合わせない。転送先を追跡しない。監査の成功は実ユーザーのログイン確認を兼ねない。
 

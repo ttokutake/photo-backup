@@ -305,21 +305,32 @@ async function inspect(env, request, trust, progress) {
   );
   progress.stage = "PIN";
   check(initial || pin === env.PHOTO_BACKUP_PIN);
-  progress.stage = "SECRET_NAMES";
-  const { result: secrets } = await get("workers/scripts/photo-backup/secrets");
-  check(
-    Array.isArray(secrets) &&
-      ["B2_KEY_ID", "B2_APPLICATION_KEY"].every((name) =>
-        secrets.some((s) => s.name === name && s.type === "secret_text"),
-      ) &&
-      secrets.every((s) =>
-        [
-          "B2_KEY_ID",
-          "B2_APPLICATION_KEY",
-          "ACCESS_ALLOWED_EMAILS_JSON",
-        ].includes(s.name),
-      ),
+  progress.stage = "LATEST_VERSION";
+  const { result: version } = await get(
+    "workers/workers/photo-backup/versions/latest",
   );
+  check(typeof version.id === "string" && uuid.test(version.id));
+  progress.stage = "SECRET_NAMES";
+  const required = ["B2_KEY_ID", "B2_APPLICATION_KEY"];
+  const names = new Set();
+  check(Array.isArray(version.bindings));
+  for (const binding of version.bindings) {
+    const { name, type } = binding;
+    check(typeof name === "string" && name && !names.has(name));
+    names.add(name);
+    if ([...required, "ACCESS_ALLOWED_EMAILS_JSON"].includes(name))
+      check(type === "secret_text" && !Object.hasOwn(binding, "text"));
+    else check(["plain_text", "durable_object_namespace"].includes(type));
+  }
+  check(required.every((name) => names.has(name)));
+  // The latest upload may be staged or rolled back. The first deployment
+  // is the one serving traffic. Require a single version at 100%.
+  progress.stage = "ACTIVE_DEPLOYMENT";
+  const { result } = await get(
+    "workers/scripts/photo-backup/deployments?per_page=1",
+  );
+  const active = one(one(result.deployments)?.versions);
+  check(active?.percentage === 100 && active.version_id === version.id);
   progress.stage = "ANONYMOUS_REDIRECT";
   await login(w.host, request);
   progress.stage = "RECEIPT";
