@@ -222,6 +222,73 @@ function bindingFailures(version) {
     failures.add("ENV_FIELD");
   return [...failures].sort();
 }
+function predatesAudit(value) {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value) &&
+    Date.parse(value) < Date.parse("2026-12-30T11:41:09Z")
+  );
+}
+export async function activeVersion(get, progress = {}, receipt) {
+  progress.stage = "LATEST_VERSION";
+  const { result: version } = await get(
+    "workers/workers/photo-backup/versions/latest",
+  );
+  check(typeof version.id === "string" && uuid.test(version.id));
+  progress.stage = "BINDINGS";
+  const failures = bindingFailures(version);
+  // Only the dashboard placeholder observed before audit run 52742513690
+  // may have assets. Both timestamps are server-assigned. A new upload or
+  // a rollback creates a new version or deployment and cannot qualify.
+  const placeholder = failures.length === 1 && failures[0] === "ASSETS_BINDING";
+  if (placeholder) {
+    progress.stage = "PLACEHOLDER_VERSION";
+    check(!receipt && predatesAudit(version.created_on));
+    progress.stage = "PLACEHOLDER_MIGRATION";
+    check(!Object.hasOwn(version, "migration_tag"));
+    progress.stage = "PLACEHOLDER_BINDINGS";
+    check(version.bindings.length === 3);
+    progress.stage = "PLACEHOLDER_ASSETS";
+    check(
+      version.bindings.some((b) => b.type === "assets" && b.name === "ASSETS"),
+    );
+  } else {
+    if (failures.length) progress.stage = failures.join(",");
+    check(failures.length === 0);
+    progress.stage = "ASSETS_CONFIG";
+    check(!Object.hasOwn(version, "assets"));
+  }
+  if (receipt) {
+    progress.stage = "RELEASE_BINDINGS";
+    check(
+      version.id === receipt &&
+        version.bindings.some(
+          (b) =>
+            b.name === "ACCESS_ALLOWED_EMAILS_JSON" && b.type === "secret_text",
+        ) &&
+        version.bindings.some(
+          (b) =>
+            b.name === "HOUSEHOLD" &&
+            b.type === "durable_object_namespace" &&
+            b.class_name === "Household",
+        ),
+    );
+  }
+  // The latest upload may be staged or rolled back. The first deployment
+  // is the one serving traffic. Require a single version at 100%.
+  progress.stage = "ACTIVE_DEPLOYMENT";
+  const { result } = await get(
+    "workers/scripts/photo-backup/deployments?per_page=1",
+  );
+  const deployment = one(result.deployments);
+  const active = one(deployment?.versions);
+  check(active?.percentage === 100 && active.version_id === version.id);
+  if (placeholder) {
+    progress.stage = "PLACEHOLDER_DEPLOYMENT";
+    check(predatesAudit(deployment.created_on));
+  }
+  return version.id;
+}
 // Only local literals reach the public log. Discard even the message and
 // cause of transport and parsing errors, which can contain private data.
 class AuditFailure extends Error {
@@ -354,23 +421,7 @@ async function inspect(env, request, trust, progress) {
   );
   progress.stage = "PIN";
   check(initial || pin === env.PHOTO_BACKUP_PIN);
-  progress.stage = "LATEST_VERSION";
-  const { result: version } = await get(
-    "workers/workers/photo-backup/versions/latest",
-  );
-  check(typeof version.id === "string" && uuid.test(version.id));
-  progress.stage = "BINDINGS";
-  const failures = bindingFailures(version);
-  if (failures.length) progress.stage = failures.join(",");
-  check(failures.length === 0);
-  // The latest upload may be staged or rolled back. The first deployment
-  // is the one serving traffic. Require a single version at 100%.
-  progress.stage = "ACTIVE_DEPLOYMENT";
-  const { result } = await get(
-    "workers/scripts/photo-backup/deployments?per_page=1",
-  );
-  const active = one(one(result.deployments)?.versions);
-  check(active?.percentage === 100 && active.version_id === version.id);
+  const active = await activeVersion(get, progress);
   progress.stage = "ANONYMOUS_REDIRECT";
   await login(w.host, request);
   progress.stage = "RECEIPT";
@@ -379,7 +430,11 @@ async function inspect(env, request, trust, progress) {
     return {};
   const audience = hash(app.aud);
   const time = String(Date.now());
-  return { audience, time, scope: scope(env, audience, time, w) };
+  return {
+    audience,
+    time,
+    scope: scope(env, audience, time, { ...w, active }),
+  };
 }
 if (import.meta.main) {
   try {
