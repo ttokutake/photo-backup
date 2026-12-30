@@ -1,5 +1,7 @@
 name: Production Access audit
 on:
+  schedule:
+    - cron: "43 22 * * *"
   workflow_dispatch:
     inputs:
       pin_candidate:
@@ -30,7 +32,9 @@ jobs:
       github.ref == 'refs/heads/main' && github.ref_protected &&
       github.run_attempt == '1' && github.repository == 'ttokutake/photo-backup' &&
       github.repository_id == '1517742452' &&
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && vars.PHOTO_BACKUP_MODE == 'publish' &&
+        vars.PHOTO_BACKUP_PIN != '' && vars.CLOUDFLARE_ACCOUNT_ID != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: cloudflare-read

@@ -1,3 +1,4 @@
+import { assets } from "../.worker/assets";
 import { formats, hash } from "../shared/backup";
 import { address, allowedEmails, storage, uuid } from "./config";
 import { type Entry, interval } from "./library";
@@ -6,8 +7,6 @@ import { type StorageEnv, s3 } from "./s3";
 export { Household } from "./household";
 
 type Env = StorageEnv & {
-  ASSETS: Fetcher;
-
   HOUSEHOLD: DurableObjectNamespace;
   AUD: string;
   SHARE_EPOCH?: string;
@@ -16,6 +15,36 @@ type Env = StorageEnv & {
 };
 function reply(status: number) {
   return new Response(null, { status });
+}
+
+function shell(request: Request, url: URL) {
+  const file = assets.get(url.pathname);
+  if (!file || url.search) return reply(404);
+  if (request.method !== "GET" && request.method !== "HEAD") return reply(405);
+  if (request.headers.has("Range")) return reply(416);
+  const headers = {
+    "Content-Type": file.type,
+    ETag: file.etag,
+    "Cache-Control": "private, no-cache, must-revalidate",
+  };
+  const match = request.headers.get("If-None-Match");
+  if (
+    match
+      ?.split(",")
+      .some(
+        (tag) =>
+          tag.trim() === "*" ||
+          tag.trim().replace(/^W\//, "") === file.etag.slice(2),
+      )
+  )
+    return new Response(null, { status: 304, headers });
+  const body =
+    request.method === "HEAD"
+      ? null
+      : file.type === "image/png"
+        ? Uint8Array.from(atob(file.body), (c) => c.charCodeAt(0))
+        : file.body;
+  return new Response(body, { headers });
 }
 
 async function serve(request: Request, env: Env, ctx: ExecutionContext) {
@@ -57,8 +86,7 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
     return reply(401);
   const slot = emails[0] === viewer ? "a" : "b";
   const url = new URL(request.url);
-  if (!url.pathname.startsWith("/api/"))
-    return request.method === "GET" ? env.ASSETS.fetch(request) : reply(405);
+  if (!url.pathname.startsWith("/api/")) return shell(request, url);
   const write = request.method !== "GET";
   if (write && url.pathname === "/api/media") return reply(405);
   if (
@@ -154,7 +182,11 @@ export default {
   async fetch(request, env, ctx) {
     const result = await serve(request, env, ctx).catch(() => reply(502));
     const response = new Response(result.body, result);
-    response.headers.set("Cache-Control", "private, no-store");
+    if (
+      !response.headers.has("ETag") ||
+      new URL(request.url).pathname.startsWith("/api/")
+    )
+      response.headers.set("Cache-Control", "private, no-store");
     response.headers.set("Cross-Origin-Resource-Policy", "same-origin");
     response.headers.set("X-Content-Type-Options", "nosniff");
     response.headers.set(

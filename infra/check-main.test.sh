@@ -38,3 +38,4 @@ for failure in js=skipped RUNNER_DEBUG=1 run_sha=other main=other builds=1 resul
   test ! -s "$GITHUB_OUTPUT"
 done
 GITHUB_EVENT_NAME=workflow_dispatch GITHUB_WORKFLOW_REF="$GITHUB_REPOSITORY/.github/workflows/access-audit.yml@$GITHUB_REF" bash infra/check-main.sh
+GITHUB_EVENT_NAME=schedule GITHUB_WORKFLOW_REF="$GITHUB_REPOSITORY/.github/workflows/access-audit.yml@$GITHUB_REF" bash infra/check-main.sh

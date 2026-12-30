@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 
+vi.mock("../.worker/assets", () => ({ assets: new Map() }));
 vi.mock("./household", () => ({ Household: class {} }));
 
 import worker from "./worker";
@@ -41,7 +42,6 @@ it("rejects incomplete production configuration before assets or reservations", 
         : new Request("https://example.invalid/api/media"),
       {
         ...env,
-        ASSETS: { fetch },
         HOUSEHOLD: { getByName },
         ...patch,
       } as unknown as Parameters<typeof worker.fetch>[1],

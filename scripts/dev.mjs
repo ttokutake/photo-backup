@@ -18,10 +18,6 @@ const catalog = JSON.parse(readFileSync(".seed/catalog.json", "utf8"));
 const files = new Set(
   readdirSync(".seed").filter((name) => /\.(mp4|jpg)$/.test(name)),
 );
-const assets = new Set([
-  ...readdirSync("dist/assets").map((name) => `/assets/${name}`),
-  ...readdirSync("public").map((name) => `/${name}`),
-]);
 const test = process.env.PHOTO_E2E === "1";
 mkdirSync(".wrangler", { recursive: true });
 const directory = test ? mkdtempSync(".wrangler/test-") : ".wrangler/s3";
@@ -75,28 +71,6 @@ async function object(request) {
     headers,
   });
 }
-function asset(request) {
-  const path = new URL(request.url).pathname;
-  if (path !== "/" && !assets.has(path))
-    return new Response(null, { status: 404 });
-  const type = path.endsWith(".png")
-    ? "image/png"
-    : path.endsWith(".webmanifest")
-      ? "application/manifest+json"
-      : path === "/"
-        ? "text/html"
-        : path.endsWith(".css")
-          ? "text/css"
-          : "text/javascript";
-  return new Response(
-    readFileSync(path === "/" ? "dist/index.html" : `dist${path}`),
-    {
-      headers: {
-        "Content-Type": type === "image/png" ? type : `${type}; charset=utf-8`,
-      },
-    },
-  );
-}
 // Only the loopback harness supplies identities and the synthetic catalog.
 const entry = `import worker from "./worker.js"
 export {Household} from "./worker.js"
@@ -115,6 +89,7 @@ export default {async fetch(req,env){
  const OBJECTS={fetch(...args){reads++;return env.OBJECTS.fetch(...args)}}
  const SHARE_EPOCH=${test ? 'req.headers.get("x-test-epoch") ?? "initial"' : '"initial"'}
  const result=await worker.fetch(req,{...env,SHARE_EPOCH,OBJECTS,AUD:"dev",ACCESS_ALLOWED_EMAILS_JSON:JSON.stringify(emails),HOUSEHOLD},{access})
+ if(${test} && result.headers.has("ETag"))await env.SHELL_LOG.fetch("https://local.invalid/",{method:"POST",body:result.status===304?"304":String((await result.clone().arrayBuffer()).byteLength)})
  result.headers.set("X-Mock-Reads",String(reads))
  return result
 }}`;
@@ -154,7 +129,13 @@ const runtime = new Miniflare({
             exportName: "Household",
           },
           SEED: { type: "text", value: JSON.stringify(catalog) },
-          ASSETS: { type: "fetcher", handler: asset },
+          SHELL_LOG: {
+            type: "fetcher",
+            handler: async (req) => {
+              appendFileSync(".seed/shell", `${await req.text()}\n`);
+              return new Response(null);
+            },
+          },
           OBJECTS: { type: "fetcher", handler: object },
         },
       },

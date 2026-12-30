@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { type APIRequestContext, expect, test } from "@playwright/test";
 
 async function forestGrant(
@@ -32,7 +32,9 @@ test("all routes enforce identity and current grants", async ({
   ]) {
     const allowed = await request.get(path);
     expect(allowed.status()).toBe(200);
-    expect(allowed.headers()["cache-control"]).toBe("private, no-store");
+    expect(allowed.headers()["cache-control"]).toBe(
+      path === "/" ? "private, no-cache, must-revalidate" : "private, no-store",
+    );
     for (const [scenario, status] of [
       ["anonymous", 401],
       ["expired", 401],
@@ -115,6 +117,7 @@ test("mobile gallery, playback and transfer counts", async ({
 }) => {
   let since = performance.now();
   writeFileSync(".seed/reads", "");
+  writeFileSync(".seed/shell", "");
   let requests = 0;
   const nonMedia: Promise<number>[] = [];
 
@@ -131,10 +134,13 @@ test("mobile gallery, playback and transfer counts", async ({
     }
     if (!url.pathname.startsWith("/api/media/")) {
       expect(response.headers()["cache-control"], url.pathname).toContain(
-        "no-store",
+        url.pathname.startsWith("/api/") ||
+          (!response.ok() && response.status() !== 304)
+          ? "no-store"
+          : "no-cache",
       );
       requests++;
-      if (response.ok())
+      if (response.ok() && url.pathname.startsWith("/api/"))
         nonMedia.push(response.body().then((body) => body.length));
     }
   });
@@ -147,13 +153,27 @@ test("mobile gallery, playback and transfer counts", async ({
       .split("\n")
       .filter(Boolean)
       .map(Number);
+    const shell = readFileSync(".seed/shell", "utf8")
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    writeFileSync(".seed/shell", "");
+    const revalidated = shell.filter((row) => row === "304").length;
+    const shellBytes = shell.reduce(
+      (sum, row) => sum + (row === "304" ? 0 : Number(row)),
+      0,
+    );
     const reads = sizes.length;
     console.log(
       label,
       requests + reads,
       "requests",
-      sizes.reduce((sum, n) => sum + n, nonMediaBytes),
+      sizes.reduce((sum, n) => sum + n, nonMediaBytes + shellBytes),
       "body bytes",
+      shellBytes,
+      "shell bytes",
+      revalidated,
+      "304s",
       reads,
       "reads",
       Math.round(performance.now() - since),
@@ -315,4 +335,60 @@ test("canonical email order and verified account pins protect both slots", async
     expect([401, 403]).toContain(denied.status());
     expect(denied.headers()["x-mock-reads"]).toBe("0");
   }
+});
+
+test("embedded shell bytes, conditional GET and Range always require Access", async ({
+  request,
+}) => {
+  const names = [
+    "index.html",
+    "manifest.webmanifest",
+    "icon-180.png",
+    "icon-192.png",
+    "icon-512.png",
+    ...readdirSync("dist/assets").map((name) => `assets/${name}`),
+  ];
+  expect(names).toHaveLength(7);
+  for (const name of names) {
+    const url = name === "index.html" ? "/" : `/${name}`;
+    const ok = await request.get(url);
+    expect(ok.status()).toBe(200);
+    expect((await ok.body()).equals(readFileSync(`dist/${name}`))).toBe(true);
+    const tag = ok.headers().etag;
+    expect(tag).toMatch(/^W\/"[0-9a-f]{64}"$/);
+    expect(ok.headers()["cache-control"]).toBe(
+      "private, no-cache, must-revalidate",
+    );
+    const headers = { "If-None-Match": tag };
+    const cached = await request.get(url, { headers });
+    expect(cached.status()).toBe(304);
+    expect((await cached.body()).length).toBe(0);
+    expect(
+      (
+        await request.get(url, { headers: { "If-None-Match": '"older"' } })
+      ).status(),
+    ).toBe(200);
+    expect(
+      (await request.get(url, { headers: { Range: "bytes=0-1" } })).status(),
+    ).toBe(416);
+    for (const scenario of ["expired", "anonymous", "unknown"]) {
+      const denied = await request.get(url, {
+        headers: { ...headers, "x-scenario": scenario, Range: "bytes=0-1" },
+      });
+      expect(denied.status()).toBe(scenario === "unknown" ? 403 : 401);
+      expect(denied.headers().etag).toBeUndefined();
+      expect(denied.headers()["cache-control"]).toBe("private, no-store");
+    }
+  }
+  for (const path of [
+    "/index.html",
+    "/assets/index.js.map",
+    "/wrangler.jsonc",
+    "/.seed/catalog.json",
+    "/icon-180.png?alias=1",
+    "/bundle/worker.js",
+  ]) {
+    expect((await request.get(path)).status()).toBe(404);
+  }
+  expect((await request.post("/")).status()).toBe(405);
 });

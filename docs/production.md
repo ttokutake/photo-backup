@@ -15,8 +15,8 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 ### 初回だけ行う操作
 
-1. Zero Trust → Access controls → Applications で写真用アプリを開き、宛先 Worker の workers.dev ホスト名を確認する。ホスト名が見えなければ Workers & Pages → photo-backup で確認する。共通 Allow ポリシーと Google のみが紐付き、Preview URLs が無効であることを確認する。
-2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell 5.1 で下のブロック全体を一度だけ実行する。ホスト名（https:// や末尾の / を除く）だけを入力する。入力は画面に表示されない。アプリ ID は自動取得する。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
+1. Zero Trust → Access controls → Applications で写真用アプリを開き、宛先が photo-backup、共通 Allow ポリシー1件、Google のみで自動転送有効、アプリのセッション期間が168時間、Preview URLs が無効であることを確認する。共通ポリシー自体の条件・期間は検査しない。
+2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell 5.1 で下のブロック全体を一度だけ実行する。Worker のホスト名とアプリ ID は自動取得する。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
 3. 完了後、所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
 4. 配信前に下記の `ACCESS_ALLOWED_EMAILS_JSON` を登録する。監査に会員一覧の権限は不要。
 
@@ -39,11 +39,7 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
     $keys = @(gh api "repos/$repo/environments/$environment/secrets" --paginate --jq '.secrets[].name')
     if ($LASTEXITCODE -ne 0 -or $keys -contains 'PHOTO_BACKUP_TARGET') { throw "Check $environment" }
   }
-  $hostnameInput = Read-Host 'photo-backup workers.dev hostname only' -AsSecureString
-  $workerHost = [Net.NetworkCredential]::new('', $hostnameInput).Password.Trim().ToLowerInvariant()
-  if ($workerHost -cnotmatch '^photo-backup\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$') { throw 'Invalid hostname' }
   $target = [ordered]@{
-    host = $workerHost
     B2_BUCKET = $repo.Replace('/', '-')
     B2_REGION = 'us-west-004'
     SHARE_EPOCH = [guid]::NewGuid().ToString()
@@ -69,11 +65,15 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 `infra/trust.json` は共有買い物リストの main（8004550e0df3）で確認したホスト名、Google IdP とポリシー参照のハッシュ3点。ホスト名はアプリ名部分を同リスト名に置換して共通のアカウントサブドメインを確認する。個別トークンで見える Access アプリ一覧が厳密に1件で、期待する Worker と一致する場合だけその詳細を取得する。件数不明なら次ページが空か確認する。権限不足、複数件、一覧と詳細の不一致では停止し、権限を広げない。ポリシー本体や会員にはアクセスしない。既に登録済みの app があれば引き続き照合する。
 
+監査では Worker メタデータから HTTPS の正規ホストを取得し、厳密な写真用の名前と既知のサブドメインを検証する。既に登録済みの host があれば引き続き照合する。配信直前にも対象 Worker の Editor 権限でメタデータを取得し、監査した同一 Worker ID とホストの一致を確認する。ホスト名はジョブ出力に含めない。
+
 初回も上記を照合し、アカウント、ホスト、Worker ID、アプリ ID、AUD、ポリシー ID、IdP ID の組全体の SHA-256 だけを候補として表示する。監査用の権限で GitHub 設定を書き換えない。固定後は値の不一致、未登録、両環境の設定差異で配信を止める。候補は配信の承認には使えない。
 
 Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には登録しない。監査は名前と型だけを確認する。B2 への疎通や鍵の有効性は判定しない。
 
 読み取りトークンだけで Production Access audit を main から手動実行する。指定 Worker と単一アプリの紐付け、唯一の Allow 参照と IdP、AUD、匿名 GET がログインへ転送されることを確認する。ポリシー本体や会員を問い合わせない。転送先を追跡しない。監査の成功は実ユーザーのログイン確認を兼ねない。
+
+同じ Production Access audit が毎日 UTC 22時43分（日本時間翌朝7時43分）に実行を試みる。保護された main で `PHOTO_BACKUP_MODE` が `publish`、PIN とアカウント ID が設定済みの場合だけ読み取り監査を行う。無効時はジョブをスキップする。有効時の Secret 不足や照合エラーは失敗として扱う。日次と手動の監査からは配信用の出力を作らない。監査失敗時にも既存の配信は自動停止しない。
 
 ## 2. 別途承認後に配信する
 
@@ -81,7 +81,7 @@ Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には
 2. Repository variable `PHOTO_BACKUP_MODE` は既定で未設定。配信承認後に限り `publish` とする。次回以降、条件を満たした main push ごとに自動配信される。解除は次回以降に有効。進行中の実行は別途確認する。
 3. verify でビルド、dry-run、Chrome と WebKit を通したファイルの SHA-256 を照合する。同じ main SHA の Default setup CodeQL が一意で両言語が成功し、Workers Builds のチェックが存在しないことを監査前と配信前に確認する。配信は直列で、監査結果は同じ実行、対象設定、成果物、5分以内に限定する。監査後に main や設定を変更しない。
 4. 配信用の一時コピーだけで既存 workers.dev を維持し、preview は無効にする。`AUD` は監査した audience の SHA-256 に `sha256:` を付けた値。これと `B2_BUCKET`、`B2_REGION`、`SHARE_EPOCH` は Worker 変数。`ACCESS_ALLOWED_EMAILS_JSON` は一時ファイル経由で Worker Secret に反映し、既存の B2 Secrets は保持する。開発用 SEED、OBJECTS は渡さない。
-5. CLI の Version ID、HOUSEHOLD、ASSETS と匿名ログインへの転送を確認する。反映後のエラーでは既に配信された可能性がある。自動再試行や自動ロールバックは行わず、稼働バージョンと Access を確認する。設定不備や権限不一致では Worker が目録、容量予約、B2、静的ファイルへのアクセスを拒否する。
+5. CLI の Version ID と HOUSEHOLD の存在、ASSETS がないこと、匿名アクセスがログインに転送されることを確認する。反映後のエラーでは既に配信された可能性がある。自動再試行や自動ロールバックは行わず、稼働バージョンと Access を確認する。設定不備や権限不一致では Worker が目録、容量予約、B2、静的ファイルへのアクセスを拒否する。
 
 実データ投入前に、別途承認を得て隔離した試験バケットと目録で [疎通・復元試験](design.md) を行う。2人のログイン、第三者の拒否、共有解除、原本一致、8 MiB 転送時の CPU と実機の操作を確認する。試験用と本番の目録、鍵、バケットを混在させない。
 
