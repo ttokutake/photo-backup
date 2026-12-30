@@ -75,17 +75,26 @@ Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には
 
 ### SQLite の確認
 
-配信 OFF のまま、所有者が Cloudflare Dashboard → Durable Objects → `photo-backup` の `Household` → Metrics で、個別オブジェクトの絞り込みを外し、[SQLite 専用の「合計ストレージ」グラフ](https://developers.cloudflare.com/changelog/post/2026-07-20-durable-objects-total-storage-metrics/)を確認する。表示が確認できない場合は停止する。0 B でも既存データがないとは保証できない。旧目録を開いたり移行したりしない。
+配信 OFF のまま、所有者が Cloudflare Dashboard → Durable Objects → `photo-backup` の対象クラス（初期化前は `Household`、初期化後は `HouseholdV2`）→ Metrics で、個別オブジェクトの絞り込みを外し、[SQLite 専用の「合計ストレージ」グラフ](https://developers.cloudflare.com/changelog/post/2026-07-20-durable-objects-total-storage-metrics/)を確認する。表示が確認できない場合は停止する。0 B でも既存データがないとは保証できない。旧目録を開いたり移行したりしない。
 
 この画面の URL にある名前空間 ID（小文字16進32桁）を `namespaceID`、登録済みの PIN を `PHOTO_BACKUP_PIN` として、手元で `SHA256(UTF8(JSON.stringify(["sqlite-confirmation-v1", PHOTO_BACKUP_PIN, namespaceID])))` を計算する。小文字16進64桁の結果だけを Repository variable `PHOTO_BACKUP_SQLITE_PIN` に保存する。ID をログや Actions 入力に残さない。
 
 [名前空間の保存方式は作成後に変更できない](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)。既存 PIN を維持し、所有者が main の Production Access audit を `pin_candidate=false` で実行する。通常監査と配信直前に稼働版の名前空間 ID と PIN から確認値を再計算する。値の欠落・変更・不一致で停止し、自動再登録しない。名前空間一覧 API は呼ばない。PIN や名前空間の変更時は配信を止め、旧データの保全と本人による再確認を要する。
 
-リポジトリの `v1` 定義は維持する。既存の名前空間を再利用する配信用の一時設定には移行命令を含めない。配信前後とも同じ名前空間を必須とし、`secrets.required` で B2 の両 Secret の継承と会員 Secret の設定を要求する。欠落時は停止する。
+リポジトリの `v1` 定義は維持する。既存の名前空間を再利用する配信用の一時設定には移行命令を含めない。以下の一度限りの初期化を除き、配信前後とも同じ名前空間を必須とし、`secrets.required` で B2 の両 Secret の継承と会員 Secret の設定を要求する。欠落時は停止する。
 
 読み取りトークンだけで Production Access audit を main から手動実行する。指定 Worker と単一アプリの紐付け、唯一の Allow 参照と IdP、AUD、匿名 GET がログインへ転送されることを確認する。ポリシー本体や会員を問い合わせない。転送先を追跡しない。監査の成功は実ユーザーのログイン確認を兼ねない。
 
 同じ Production Access audit が毎日 UTC 22時43分（日本時間翌朝7時43分）に実行を試みる。保護された main で `PHOTO_BACKUP_MODE` が `publish`、PIN とアカウント ID が設定済みの場合だけ読み取り監査を行う。無効時はジョブをスキップする。有効時の Secret 不足や照合エラーは失敗として扱う。日次と手動の監査からは配信用の出力を作らない。監査失敗時にも既存の配信は自動停止しない。
+
+### 写真の目録を一度だけ初期化する場合
+
+**取り消し不可。** [Delete migration](https://developers.cloudflare.com/durable-objects/reference/durable-object-class-migrations-legacy/) は `photo-backup` の `Household` 名前空間を全インスタンスごと永久削除する。旧目録、重複判定、容量と未完了予約、共有、本人の紐付け（KV）も消える。[deleteAll()](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#deleteall) は呼び出した個別オブジェクトに限られる。B2 のファイル、Access の設定やログインセッション、端末の原本と設定、他アプリは削除しない。
+
+1. 2人とも送信を停止し、未完了のリクエストがないことを確認する。B2 の Browse Files で対象バケットの旧バージョンと非表示ファイル、Unfinished Large Files で未完了分を確認する。残っていると目録だけ消えて原本が孤立する。自動削除や再登録はしない。
+2. 永久削除と再固定の承認後のみ、既存の両 PIN を維持し、Repository variable `PHOTO_BACKUP_RESET_HEAD` に確認した PR の head SHA 全40桁を一時登録する。`publish` で通常マージする。監査と配信は親コミットが順に `50d7bf091adaf487fd799c1e4a02b9c39cce975c` と指定 SHA の場合だけ許可する。別の main では停止して再レビューする。
+3. 固定済みの稼働中の v1 アプリに限り、配信用の一時設定にだけ `deleted_classes: ["Household"]` を追加し、同じ移行で SQLite の `HouseholdV2` を作る。配信後は v2、新しい名前空間 ID、同じ `HOUSEHOLD` バインディングと通常の配信後検査が必須。失敗時は再実行せず稼働版を確認する。旧版へのロールバックでデータは戻らない。
+4. 実行終了後に一時変数を削除し、配信を OFF にする。成功を確認した場合だけ旧 `PHOTO_BACKUP_PIN` と `PHOTO_BACKUP_SQLITE_PIN` を外す。所有者が上記の手動監査で `pin_candidate=true` を実行し、新しい PIN を固定する。`HouseholdV2` の Metrics で SQLite を確認して確認値を再登録し、`pin_candidate=false` の成功後に通常配信設定へ戻す。旧 PIN のままでは監査は通らない。2人ともページを再読み込みしてから利用を再開する。許可済みの各メールに対し最初の認証済み API 利用で本人を再固定する。
 
 ## 2. 別途承認後に配信する
 
