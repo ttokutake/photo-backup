@@ -1,20 +1,26 @@
 import type { Media } from "../shared/media";
 
-export type Entry = Omit<Media, "shared"> & {
+export type Entry = Omit<Media, "shared" | "mine" | "preview"> & {
   owner: string;
   recipient?: string;
   bytes: number;
   thumbnailBytes: number;
+  type?: import("../shared/backup").Format;
 };
 
-export function visible(entries: Entry[], viewer: string) {
-  return entries.filter(
-    (item) => item.owner === viewer || item.recipient === viewer,
-  );
-}
-
-export function describe({ id, title, kind, date, recipient }: Entry): Media {
-  return { id, title, kind, date, shared: recipient !== undefined };
+export function describeMedia(
+  { id, title, kind, date, recipient, owner, thumbnailBytes }: Entry,
+  viewer: string,
+): Media {
+  return {
+    id,
+    title,
+    kind,
+    date,
+    shared: !!recipient,
+    mine: viewer === owner,
+    preview: thumbnailBytes > 0,
+  };
 }
 
 // A single inclusive interval. Multi-range responses are deliberately unsupported.

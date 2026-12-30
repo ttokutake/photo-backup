@@ -1,4 +1,11 @@
-import { copyFileSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 
 mkdirSync(".seed", { recursive: true });
 function copy(file) {
@@ -24,10 +31,16 @@ const catalog = [
   { id: "night", title: "宵の月", owner: "b", date: "2026-04-02" },
 ].map((item) => {
   const video = item.id === "dune";
+  const name = item.id + (video ? ".mp4" : ".jpg");
+  const data = readFileSync(`tests/fixtures/${name}`);
+  const part = createHash("sha256").update(data).digest("hex");
   return {
     ...item,
+    digest: createHash("sha256")
+      .update(JSON.stringify([1, data.length, [part]]))
+      .digest("hex"),
     kind: video ? "video" : "photo",
-    bytes: copy(item.id + (video ? ".mp4" : ".jpg")),
+    bytes: copy(name),
     thumbnailBytes: copy(`${item.id}-thumb.jpg`),
   };
 });

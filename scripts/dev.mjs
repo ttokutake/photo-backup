@@ -1,12 +1,15 @@
 import {
   appendFileSync,
   createReadStream,
+  mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   statSync,
 } from "node:fs";
 import { Readable } from "node:stream";
 import { Miniflare } from "miniflare";
+import { storage } from "./storage.mjs";
 
 const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8"));
 const catalog = JSON.parse(readFileSync(".seed/catalog.json", "utf8"));
@@ -17,9 +20,22 @@ const assets = new Set([
   ...readdirSync("dist/assets").map((name) => `/assets/${name}`),
   ...readdirSync("public").map((name) => `/${name}`),
 ]);
-function object(request) {
+const test = process.env.PHOTO_E2E === "1";
+mkdirSync(".wrangler", { recursive: true });
+const directory = test ? mkdtempSync(".wrangler/test-") : ".wrangler/manual";
+const saved = storage(`${directory}/objects`);
+async function object(request) {
   const file = new URL(request.url).pathname.slice(1);
-  if (!files.has(file)) return new Response(null, { status: 404 });
+  if (!files.has(file)) {
+    const result = await saved(request);
+    if (test && request.method === "GET")
+      appendFileSync(
+        ".seed/reads",
+        `${result.headers.get("Content-Length")}\n`,
+      );
+    return result;
+  }
+  if (request.method !== "GET") return new Response(null, { status: 405 });
   const path = `.seed/${file}`;
   const size = statSync(path).size;
   const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range"));
@@ -58,15 +74,17 @@ function asset(request) {
 }
 // Only the loopback harness supplies identities and the synthetic catalog.
 const entry = `import worker from "./worker.js"
+export {Household} from "./worker.js"
 export default {async fetch(req,env){
  if(new URL(req.url).hostname!=="127.0.0.1")return new Response(null,{status:403})
- const user=${process.env.PHOTO_E2E === "1" ? 'req.headers.get("x-scenario") || "a"' : '"a"'}
- const access={aud:user==="expired"?"old":"dev",async getIdentity(){return {user_uuid:user==="anonymous"?undefined:user==="revoked"?"a":user}}}
- const items=${JSON.stringify(catalog)}
- if(user==="revoked")for(const item of items)delete item.recipient
+ const user=${test ? 'req.headers.get("x-scenario") || "a"' : JSON.stringify(process.env.PHOTO_MEMBER === "b" ? "b" : "a")}
+ const access={aud:user==="expired"?"old":"dev",async getIdentity(){return {user_uuid:user==="anonymous"?undefined:user}}}
+ const space=${test ? 'req.headers.get("x-test-space") || "gallery"' : '"local"'}
+ const HOUSEHOLD={getByName(name){return env.HOUSEHOLD.getByName(space==="local"?name:space)}}
  let reads=0
  const OBJECTS={fetch(...args){reads++;return env.OBJECTS.fetch(...args)}}
- const result=await worker.fetch(req,{...env,OBJECTS,AUD:"dev",MEMBERS:["a","b"],CATALOG:items},{access})
+ const SHARE_EPOCH=${test ? 'req.headers.get("x-test-epoch") ?? "initial"' : '"initial"'}
+ const result=await worker.fetch(req,{...env,SHARE_EPOCH,OBJECTS,AUD:"dev",MEMBERS:["a","b"],HOUSEHOLD},{access})
  result.headers.set("X-Mock-Reads",String(reads))
  return result
 }}`;
@@ -74,6 +92,7 @@ const runtime = new Miniflare({
   host: "127.0.0.1",
   port: 4176,
   cf: false,
+  resourcePersistencePath: directory,
   telemetry: { enabled: false },
   workers: [
     {
@@ -91,7 +110,14 @@ const runtime = new Miniflare({
             },
           },
         },
+        exports: { Household: { type: "durable-object", storage: "sqlite" } },
         env: {
+          HOUSEHOLD: {
+            type: "durable-object",
+            worker: config.name,
+            exportName: "Household",
+          },
+          SEED: { type: "text", value: JSON.stringify(catalog) },
           ASSETS: { type: "fetcher", handler: asset },
           OBJECTS: { type: "fetcher", handler: object },
         },

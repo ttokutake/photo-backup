@@ -1,7 +1,28 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { type APIRequestContext, expect, test } from "@playwright/test";
 
-test("all routes enforce identity and current grants", async ({ request }) => {
+async function forestGrant(
+  request: APIRequestContext,
+  origin: string | undefined,
+  enabled: boolean,
+) {
+  const response = await request.fetch("/api/media/forest/share", {
+    method: enabled ? "PUT" : "DELETE",
+    headers: {
+      "x-scenario": "b",
+      "X-Photo-Member": "b",
+      Origin: String(origin),
+    },
+  });
+  expect(response.status()).toBe(204);
+}
+test.beforeEach(async ({ request, baseURL }) => {
+  await forestGrant(request, baseURL, true);
+});
+test("all routes enforce identity and current grants", async ({
+  request,
+  baseURL,
+}) => {
   for (const path of [
     "/",
     "/api/media",
@@ -25,11 +46,12 @@ test("all routes enforce identity and current grants", async ({ request }) => {
       expect(response.headers()["x-mock-reads"]).toBe("0");
     }
   }
+  await forestGrant(request, baseURL, false);
   for (const path of ["thumb", "original", "download"]) {
     const url = `/api/media/forest/${path}`;
-    expect((await request.get(url)).status()).toBe(200);
+
     const revoked = await request.get(url, {
-      headers: { "x-scenario": "revoked", Range: "bytes=0-3" },
+      headers: { Range: "bytes=0-3" },
     });
     expect(revoked.status()).toBe(404);
     expect(revoked.headers()["cache-control"]).toBe("private, no-store");
@@ -204,7 +226,7 @@ test("mobile gallery, playback and transfer counts", async ({
   await page.goto("/");
   await ready();
   await report("revisit");
-  await page.setExtraHTTPHeaders({ "x-scenario": "revoked" });
+  await forestGrant(page.request, baseURL, false);
   await page.evaluate(() =>
     document.dispatchEvent(new Event("visibilitychange")),
   );

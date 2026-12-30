@@ -1,0 +1,93 @@
+// Private loopback service binding. Implements only the used S3 operation subset.
+import { createHash, randomUUID } from "node:crypto";
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  statSync,
+} from "node:fs";
+import { link, readFile, unlink } from "node:fs/promises";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+
+const tag = (bytes) => `"${createHash("sha256").update(bytes).digest("hex")}"`;
+const fail = () => new Response(null, { status: 409 });
+async function publish(path, source) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await pipeline(source, createWriteStream(temporary, { flags: "wx" }));
+    await link(temporary, path);
+  } finally {
+    await unlink(temporary).catch(() => {});
+  }
+}
+export function storage(directory) {
+  mkdirSync(directory, { recursive: true });
+  return async (request) => {
+    const url = new URL(request.url);
+    const key = url.pathname.slice(1);
+    if (!/^[a-f0-9-]{36}(-thumb)?\.(jpg|png|mp4|mov|webp|heic|heif)$/.test(key))
+      return fail();
+    const path = `${directory}/${key}`;
+    const query = url.searchParams;
+    if (request.method === "GET") {
+      if (!existsSync(path)) return fail();
+      const size = statSync(path).size;
+      const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range"));
+      const start = range ? Number(range[1]) : 0;
+      const end = range ? Number(range[2]) : size - 1;
+      const headers = new Headers({
+        "Content-Length": String(end - start + 1),
+      });
+      if (range) headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
+      return new Response(
+        Readable.toWeb(createReadStream(path, { start, end })),
+        { status: range ? 206 : 200, headers },
+      );
+    }
+    if (query.has("uploads") && request.method === "POST") {
+      const id = randomUUID();
+      mkdirSync(`${path}.${id}`);
+      return new Response(
+        `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
+      );
+    }
+    const upload = query.get("uploadId");
+    const folder = `${path}.${upload}`;
+    if (upload && (!/^[0-9a-f-]{36}$/.test(upload) || !existsSync(folder)))
+      return fail();
+    if (request.method === "PUT") {
+      const number = query.get("partNumber");
+      if (upload && !/^[1-9]\d*$/.test(number)) return fail();
+      const target = upload ? `${folder}/${number}` : path;
+      const bytes = Buffer.from(await request.arrayBuffer());
+      if (existsSync(target)) {
+        if (!(await readFile(target)).equals(bytes)) return fail();
+      } else await publish(target, Readable.from([bytes]));
+      return new Response(null, { headers: { ETag: tag(bytes) } });
+    }
+    if (upload && request.method === "POST") {
+      const parts = [
+        ...(await request.text()).matchAll(
+          /<Part><PartNumber>(\d+)<\/PartNumber><ETag>([^<]+)<\/ETag><\/Part>/g,
+        ),
+      ];
+      if (!parts.length) return fail();
+      if (!existsSync(path)) {
+        async function* assemble() {
+          for (const [i, [, number, etag]] of parts.entries()) {
+            const bytes = await readFile(`${folder}/${number}`);
+            if (Number(number) !== i + 1 || tag(bytes) !== etag)
+              throw Error("invalid multipart object");
+            yield bytes;
+          }
+        }
+        await publish(path, assemble());
+        for (const [, number] of parts) await unlink(`${folder}/${number}`);
+      }
+      return new Response("<CompleteMultipartUploadResult/>");
+    }
+    return fail();
+  };
+}

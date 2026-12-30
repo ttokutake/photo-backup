@@ -143,6 +143,9 @@ footer button {
 footer a {
   margin: 10px 0;
 }
+form button {
+  flex-shrink: 0;
+}
 button:disabled {
   opacity: 0.45;
   cursor: default;
@@ -187,4 +190,69 @@ button:hover,
 a:hover {
   background: #18635a;
   color: white;
+}
+#backup {
+  background: white;
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 20px;
+}
+#backup p {
+  font-size: 14px;
+  color: #365450;
+}
+#candidates {
+  max-height: 34dvh;
+  overflow: auto;
+}
+#candidates label {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #eee;
+  font-size: 14px;
+}
+#candidates input {
+  flex: none;
+  width: 21px;
+  height: 21px;
+  accent-color: #18635a;
+}
+#candidates span {
+  margin-left: auto;
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 4px;
+}
+#progress {
+  width: 100%;
+  accent-color: #18635a;
+  margin-top: 12px;
+}
+#pick,
+#begin {
+  background: #18635a;
+  color: white;
+}
+#title {
+  overflow-wrap: anywhere;
+  max-height: 20dvh;
+  overflow: auto;
+}
+
+@media (max-width: 370px) {
+  h1 {
+    font-size: 21px;
+  }
+  .toolbar {
+    gap: 4px;
+  }
+  form {
+    padding: 8px;
+  }
+  form button {
+    padding: 0 8px;
+  }
 }

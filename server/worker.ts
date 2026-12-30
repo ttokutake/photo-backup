@@ -1,10 +1,14 @@
-import { describe, type Entry, interval, visible } from "./library";
+import { formats } from "../shared/backup";
+import { type Entry, interval } from "./library";
+
+export { Household } from "./household";
 
 type Env = {
   ASSETS: Fetcher;
   OBJECTS: Fetcher;
-  CATALOG: Entry[];
+  HOUSEHOLD: DurableObjectNamespace;
   AUD: string;
+  SHARE_EPOCH?: string;
   MEMBERS: string[];
 };
 function reply(status: number) {
@@ -16,23 +20,56 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
   if (!env.AUD || access?.aud !== env.AUD) return reply(401);
   const viewer = (await access.getIdentity().catch(() => undefined))?.user_uuid;
   if (!viewer) return reply(401);
-  if (!env.MEMBERS?.includes(viewer)) return reply(403);
-  if (request.method !== "GET") return reply(405);
+  if (
+    env.MEMBERS?.length !== 2 ||
+    env.MEMBERS[0] === env.MEMBERS[1] ||
+    !env.MEMBERS.includes(viewer)
+  )
+    return reply(403);
+  const slot = env.MEMBERS.indexOf(viewer) === 0 ? "a" : "b";
   const url = new URL(request.url);
-  if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
-  const library = visible(env.CATALOG, viewer);
-  if (url.pathname === "/api/media")
-    return Response.json(library.map(describe));
+  if (!url.pathname.startsWith("/api/"))
+    return request.method === "GET" ? env.ASSETS.fetch(request) : reply(405);
+  const write = request.method !== "GET";
+  if (write && url.pathname === "/api/media") return reply(405);
+  if (
+    write &&
+    (request.headers.get("origin") !== url.origin ||
+      request.headers.get("X-Photo-Member") !== slot)
+  )
+    return reply(403);
+  const headersIn = new Headers({ "X-Owner": slot });
+  if (env.SHARE_EPOCH) headersIn.set("X-Share-Epoch", env.SHARE_EPOCH);
+  const length = request.headers.get("content-length");
+  if (length !== null) headersIn.set("content-length", length);
+  const stub = env.HOUSEHOLD.getByName(JSON.stringify(env.MEMBERS));
+  const query = () =>
+    stub.fetch(url, {
+      method: request.method,
+      headers: headersIn,
+      body: request.body,
+    });
+  if (write) return query();
+  if (url.pathname === "/api/media") {
+    const list = await query();
+    const response = new Response(list.body, list);
+    response.headers.set("X-Photo-Member", slot);
+    return response;
+  }
   const match = /^\/api\/media\/([a-z0-9-]+)\/(thumb|original|download)$/.exec(
     url.pathname,
   );
   if (!match) return reply(404);
-  const item = library.find((entry) => entry.id === match[1]);
-  if (!item) return reply(404);
+  const metadata = await query();
+  if (!metadata.ok) return reply(metadata.status);
+  const item: Entry = await metadata.json();
   const thumb = match[2] === "thumb";
   const size = thumb ? item.thumbnailBytes : item.bytes;
-  const video = !thumb && item.kind === "video";
-  const file = item.id + (thumb ? "-thumb" : "") + (video ? ".mp4" : ".jpg");
+  if (!size) return reply(404);
+  const mime = thumb
+    ? "image/jpeg"
+    : (item.type ?? (item.kind === "video" ? "video/mp4" : "image/jpeg"));
+  const file = `${item.id + (thumb ? "-thumb" : "")}.${formats[mime]}`;
   const range = request.headers.get("Range");
   const part =
     range === null ? { start: 0, end: size - 1 } : interval(range, size);
@@ -44,13 +81,22 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
   const { start, end } = part;
   const headers = new Headers({
     "Accept-Ranges": "bytes",
-    "Content-Type": video ? "video/mp4" : "image/jpeg",
+    "Content-Type": mime,
     "Content-Length": String(end - start + 1),
   });
   if (range !== null)
     headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
+  const title = item.title;
+  const safeName =
+    title.toLowerCase().endsWith(`.${formats[mime]}`) ||
+    (mime === "image/jpeg" && /\.jpeg$/i.test(title))
+      ? title
+      : `${title}.${formats[mime]}`;
   if (match[2] === "download")
-    headers.set("Content-Disposition", `attachment; filename="${file}"`);
+    headers.set(
+      "Content-Disposition",
+      `attachment; filename="${file}"${item.type ? `; filename*=UTF-8''${encodeURIComponent(safeName).replaceAll("'", "%27")}` : ""}`,
+    );
   const status = range === null ? 200 : 206;
   const upstream = await env.OBJECTS.fetch(new URL(`/${file}`, url), {
     headers: range === null ? {} : { Range: `bytes=${start}-${end}` },
@@ -74,7 +120,7 @@ export default {
     response.headers.set("X-Content-Type-Options", "nosniff");
     response.headers.set(
       "Content-Security-Policy",
-      "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+      "default-src 'self'; media-src 'self' blob:; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
     );
     return response;
   },

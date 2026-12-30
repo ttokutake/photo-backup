@@ -4,4 +4,6 @@ export type Media = {
   kind: "photo" | "video";
   date: string;
   shared: boolean;
+  mine: boolean;
+  preview: boolean;
 };
