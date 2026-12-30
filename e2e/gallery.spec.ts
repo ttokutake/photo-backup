@@ -1,0 +1,226 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { expect, test } from "@playwright/test";
+
+test("all routes enforce identity and current grants", async ({ request }) => {
+  for (const path of [
+    "/",
+    "/api/media",
+    "/api/media/forest/thumb",
+    "/api/media/forest/original",
+    "/api/media/forest/download",
+  ]) {
+    for (const [scenario, status] of [
+      ["anonymous", 401],
+      ["expired", 401],
+      ["unknown", 403],
+    ] as const) {
+      const response = await request.get(path, {
+        headers: { "x-scenario": scenario },
+      });
+      expect(response.status()).toBe(status);
+      expect(response.headers()["x-mock-reads"]).toBe("0");
+    }
+  }
+  for (const path of ["thumb", "original", "download"]) {
+    const url = `/api/media/forest/${path}`;
+    expect((await request.get(url)).status()).toBe(200);
+    const revoked = await request.get(url, {
+      headers: { "x-scenario": "revoked", Range: "bytes=0-3" },
+    });
+    expect(revoked.status()).toBe(404);
+    expect(revoked.headers()["x-mock-reads"]).toBe("0");
+    expect((await request.get(`/api/media/night/${path}`)).status()).toBe(404);
+  }
+  const other = await request.get("/api/media", {
+    headers: { "x-scenario": "b" },
+  });
+  expect((await other.json()).map((item: { id: string }) => item.id)).toEqual([
+    "dune",
+    "forest",
+    "night",
+  ]);
+  for (const path of [
+    "/api/media/bad%2Fid/thumb",
+    "/api/media/unknown/original",
+    "/.seed/night.jpg",
+    "/tests/fixtures/night.jpg",
+  ])
+    expect((await request.get(path)).status()).toBe(404);
+  expect((await request.post("/api/media")).status()).toBe(405);
+});
+test("exact original and single range", async ({ request }) => {
+  const data = readFileSync("tests/fixtures/dune.mp4");
+  const url = "/api/media/dune/original";
+  const start = performance.now();
+  const part = await request.get(url, {
+    headers: { Range: "bytes=1024-66559" },
+  });
+  expect(part.status()).toBe(206);
+  expect(part.headers()["content-range"]).toBe(
+    `bytes 1024-66559/${data.length}`,
+  );
+  expect((await part.body()).equals(data.subarray(1024, 66560))).toBe(true);
+  console.log(
+    "64 KiB",
+    performance.now() - start,
+    "ms",
+    part.headers()["x-mock-reads"],
+    "reads",
+  );
+  const invalid = await request.get(url, {
+    headers: { Range: "bytes=999999-" },
+  });
+  expect(invalid.status()).toBe(416);
+  expect(invalid.headers()["content-range"]).toBe(`bytes */${data.length}`);
+  expect(invalid.headers()["x-mock-reads"]).toBe("0");
+  expect(
+    (await (await request.get("/api/media/dune/download")).body()).equals(data),
+  ).toBe(true);
+});
+test("mobile gallery, playback and transfer counts", async ({ page }) => {
+  let since = performance.now();
+  writeFileSync(".seed/reads", "");
+  let requests = 0;
+  const nonMedia: Promise<number>[] = [];
+
+  page.on("response", (response) => {
+    const headers = response.headers();
+    expect(headers["cache-control"]).toContain("no-store");
+    if (!response.url().includes("/api/media/")) {
+      requests++;
+      if (response.ok())
+        nonMedia.push(response.body().then((body) => body.length));
+    }
+  });
+  async function report(label: string) {
+    const nonMediaBytes = (await Promise.all(nonMedia.splice(0))).reduce(
+      (sum, n) => sum + n,
+      0,
+    );
+    const sizes = readFileSync(".seed/reads", "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map(Number);
+    const reads = sizes.length;
+    console.log(
+      label,
+      requests + reads,
+      "requests",
+      sizes.reduce((sum, n) => sum + n, nonMediaBytes),
+      "body bytes",
+      reads,
+      "reads",
+      Math.round(performance.now() - since),
+      "ms",
+    );
+    requests = 0;
+
+    writeFileSync(".seed/reads", "");
+    since = performance.now();
+    return reads;
+  }
+  async function ready() {
+    await expect(page.locator("section img")).toHaveCount(3);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Array.from(document.images).every((img) => img.naturalWidth > 0),
+        ),
+      )
+      .toBe(true);
+  }
+  await page.goto("/");
+  await ready();
+  expect(await report("first")).toBe(3);
+  await page.screenshot({
+    path: `test-results/${test.info().project.name}.png`,
+  });
+  await page.getByRole("button", { name: "動画" }).click();
+  await expect(page.locator("section button:visible")).toHaveCount(1);
+  await page.getByText("すべて").click();
+  expect(await report("filters")).toBe(0);
+  await page.getByText("夜明けの山").click();
+  await expect(page.locator("dialog img")).toHaveJSProperty(
+    "naturalWidth",
+    960,
+  );
+  await report("photo");
+  const save = page.waitForEvent("download");
+  await page.getByRole("link").click();
+  const file = await save;
+  expect(
+    readFileSync(await file.path()).equals(
+      readFileSync("tests/fixtures/dawn.jpg"),
+    ),
+  ).toBe(true);
+  expect(await report("download")).toBe(1);
+  await page.getByText("閉じる").click();
+  await page
+    .getByText(/夕暮れ/)
+    .first()
+    .click();
+  const video = page.locator("video");
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeGreaterThan(0);
+  await video.evaluate((v: HTMLVideoElement) => {
+    v.currentTime = 6;
+  });
+  await expect
+    .poll(() =>
+      video.evaluate((v: HTMLVideoElement) => !v.seeking && v.currentTime > 6),
+    )
+    .toBe(true);
+  await report("play + seek");
+  await page.getByText("閉じる").click();
+  await page.getByRole("button", { name: "更新" }).click();
+  await ready();
+  await report("reload");
+  await page.goto("about:blank");
+  await page.goto("/");
+  await ready();
+  await report("revisit");
+  await page.setExtraHTTPHeaders({ "x-scenario": "revoked" });
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(page.locator("section img")).toHaveCount(2);
+  await expect(page.getByText("森の朝")).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Array.from(document.images).every((img) => img.naturalWidth > 0),
+      ),
+    )
+    .toBe(true);
+  await report("resume revoked");
+  await page.setExtraHTTPHeaders({ "x-scenario": "expired" });
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(page.getByText("再読み込み")).toBeVisible();
+  await expect(page.locator("section img")).toHaveCount(0);
+  await report("resume expired");
+});
+
+test("standalone manifest and protected icons", async ({ request }) => {
+  const manifest = await request.get("/manifest.webmanifest");
+  expect((await manifest.json()).display).toBe("standalone");
+  for (const path of [
+    "/manifest.webmanifest",
+    "/icon-180.png",
+    "/icon-192.png",
+    "/icon-512.png",
+  ]) {
+    expect(
+      (
+        await request.get(path, { headers: { "x-scenario": "expired" } })
+      ).status(),
+    ).toBe(401);
+    if (path.endsWith(".png")) {
+      const bytes = await (await request.get(path)).body();
+      expect(bytes.readUInt32BE(16)).toBe(Number(path.slice(6, 9)));
+      expect(bytes.readUInt32BE(20)).toBe(Number(path.slice(6, 9)));
+    }
+  }
+});

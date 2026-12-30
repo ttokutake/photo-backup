@@ -1,0 +1,7 @@
+export type Media = {
+  id: string;
+  title: string;
+  kind: "photo" | "video";
+  date: string;
+  shared: boolean;
+};

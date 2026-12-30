@@ -1,0 +1,16 @@
+{
+  "files": {
+    "includes": [
+      "**",
+      "!!dist",
+      "!!.seed",
+      "!!.worker",
+      "!!bundle",
+      "!!test-results",
+      "!!playwright-report",
+      "!!.wrangler"
+    ]
+  },
+  "formatter": { "enabled": true, "indentStyle": "space" },
+  "linter": { "enabled": true, "rules": { "preset": "recommended" } }
+}

@@ -1,0 +1,130 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #192f33;
+  background: #f7f8f6;
+}
+body {
+  margin: auto;
+  max-width: 900px;
+  padding: 0 5vw;
+}
+header,
+form,
+nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+header {
+  font-weight: 700;
+  padding: 20px 0;
+  border-bottom: 1px solid #dce3df;
+}
+small {
+  margin-left: auto;
+  color: #35645d;
+  background: #e1eee9;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+h1 {
+  font-size: clamp(26px, 5vw, 34px);
+  margin: 32px 0 16px;
+}
+button,
+a {
+  color: #21574f;
+  font: inherit;
+  font-weight: 600;
+  font-size: 14px;
+  background: #e7eeea;
+  border: 0;
+  border-radius: 24px;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 0 clamp(10px, 3vw, 20px);
+}
+section {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+  margin: 28px 0;
+}
+section[hidden] {
+  display: none;
+}
+h2 {
+  grid-column: 1 / -1;
+  font-size: 17px;
+  margin: 0;
+}
+section button {
+  text-align: left;
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px;
+  padding: 0;
+  background: #fff;
+  box-shadow: 0 1px 4px #182a2615;
+}
+section small {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  background: #ffffffeb;
+}
+span {
+  display: block;
+  padding: 12px;
+}
+img,
+video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: contain;
+}
+dialog {
+  width: min(90vw, 760px);
+  padding: 0;
+  border: none;
+  border-radius: 16px;
+  color: inherit;
+}
+dialog::backdrop {
+  background: #0a2025d9;
+}
+form {
+  justify-content: space-between;
+  padding: 12px 16px;
+}
+a {
+  display: grid;
+  place-items: center;
+  text-decoration: none;
+  margin: 14px;
+}
+@media (min-width: 700px) {
+  section {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+header button {
+  padding: 0 10px;
+}
+@media (max-width: 355px) {
+  header {
+    font-size: 14px;
+    gap: 4px;
+  }
+  header small {
+    padding: 4px;
+  }
+}
+button[aria-pressed="true"],
+button:hover,
+a:hover {
+  background: #18635a;
+  color: white;
+}
