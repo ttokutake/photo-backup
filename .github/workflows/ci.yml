@@ -126,7 +126,8 @@ jobs:
           SCOPE: ${{ needs.audit.outputs.scope }}
           TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          PHOTO_BACKUP_TARGET: ${{ vars.PHOTO_BACKUP_TARGET }}
+          PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
+          PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
           MEMBERS: ${{ secrets.MEMBERS }}
         run: node infra/release.mjs publish

@@ -3,6 +3,8 @@ import { appendFileSync } from "node:fs";
 import { isDeepStrictEqual as equal } from "node:util";
 import { storage, uuid } from "../server/config.ts";
 
+import trusted from "./trust.json" with { type: "json" };
+
 export function check(ok) {
   if (!ok) throw Error("Production guard failed");
 }
@@ -16,12 +18,18 @@ export const token = (value) =>
 const one = (values) =>
   Array.isArray(values) && values.length === 1 ? values[0] : undefined;
 
-export function target(env) {
+function settings(env) {
   const t = JSON.parse(env.PHOTO_BACKUP_TARGET);
   check(
     hex(env.CLOUDFLARE_ACCOUNT_ID, 32) &&
-      hex(t.worker, 32) &&
-      [t.app, t.policy, t.idp, t.SHARE_EPOCH].every(
+      equal(Object.keys(t).sort(), [
+        "B2_BUCKET",
+        "B2_REGION",
+        "SHARE_EPOCH",
+        "app",
+        "host",
+      ]) &&
+      [t.app, t.SHARE_EPOCH].every(
         (v) => typeof v === "string" && uuid.test(v),
       ) &&
       typeof t.host === "string" &&
@@ -31,6 +39,10 @@ export function target(env) {
       storage(t.B2_BUCKET, t.B2_REGION),
   );
   return t;
+}
+export function target(env) {
+  check(hex(env.PHOTO_BACKUP_PIN, 64));
+  return settings(env);
 }
 export function scope(env, audience, time) {
   check(
@@ -46,6 +58,7 @@ export function scope(env, audience, time) {
       env.GITHUB_SHA,
       env.CLOUDFLARE_ACCOUNT_ID,
       target(env),
+      env.PHOTO_BACKUP_PIN,
       env.MANIFEST,
       audience,
       time,
@@ -75,8 +88,24 @@ export async function login(host, request) {
     );
   }
 }
-export async function audit(env, request = fetch) {
-  const t = target(env);
+export async function audit(env, request = fetch, trust = trusted) {
+  const initial = env.PIN_CANDIDATE === "true";
+  if (initial)
+    check(
+      env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
+        env.GITHUB_ACTOR === "ttokutake" &&
+        env.GITHUB_TRIGGERING_ACTOR === "ttokutake" &&
+        env.PHOTO_BACKUP_MODE === "" &&
+        env.PHOTO_BACKUP_PIN === "" &&
+        hex(env.GITHUB_SHA, 40) &&
+        env.TRUSTED_MAIN === env.GITHUB_SHA,
+    );
+  const t = initial ? settings(env) : target(env);
+  // Compare the account subdomain to the reviewed shopping-list hostname.
+  check(
+    hash(t.host.replace(/^photo-backup\./, "shared-shopping-list.")) ===
+      trust.hostHash,
+  );
   const key = env.CLOUDFLARE_READ_TOKEN;
   check(token(key));
   async function get(path) {
@@ -93,7 +122,7 @@ export async function audit(env, request = fetch) {
   const origin = `https://${t.host}`;
   check(
     w.name === "photo-backup" &&
-      w.id === t.worker &&
+      hex(w.id, 32) &&
       w.subdomain.enabled === true &&
       w.subdomain.previews_enabled === false &&
       [origin, `${origin}/`].includes(w.subdomain.url),
@@ -101,7 +130,8 @@ export async function audit(env, request = fetch) {
   const app = await get(`access/apps/${t.app}`);
   const dest = one(app.destinations);
   const link = one(app.policies);
-  const binding = { type: "worker", worker_id: t.worker };
+  const google = one(app.allowed_idps);
+  const binding = { type: "worker", worker_id: w.id };
   check(
     app.id === t.app &&
       app.type === "self_hosted" &&
@@ -110,15 +140,44 @@ export async function audit(env, request = fetch) {
       (app.self_hosted_domains === undefined ||
         equal(app.self_hosted_domains, [t.host])) &&
       (equal(dest, binding) || equal(dest, { ...binding, uri: t.host })) &&
-      equal(app.allowed_idps, [t.idp]) &&
+      typeof google === "string" &&
+      uuid.test(google) &&
       app.read_service_tokens_from_header === undefined &&
       [undefined, false].includes(app.allow_authenticate_via_warp) &&
       [undefined, false].includes(app.options_preflight_bypass) &&
-      link?.id === t.policy &&
+      typeof link?.id === "string" &&
+      uuid.test(link.id) &&
       link.precedence === 1 &&
       [undefined, true].includes(link.reusable) &&
       [undefined, "allow"].includes(link.decision),
   );
+  // Match the shared policy reference and Google IdP even on the first run.
+  check(
+    hash(
+      JSON.stringify(["access-policy-v1", env.CLOUDFLARE_ACCOUNT_ID, link.id]),
+    ) === trust.policyTag &&
+      hash(
+        JSON.stringify([
+          "basketball-news/access/google-selector/v1",
+          env.CLOUDFLARE_ACCOUNT_ID,
+          google,
+        ]),
+      ) === trust.googleSelector,
+  );
+  // Only the digest crosses the initial, manual review boundary.
+  const pin = hash(
+    JSON.stringify([
+      "photo-backup-v1",
+      env.CLOUDFLARE_ACCOUNT_ID,
+      t.host,
+      w.id,
+      t.app,
+      app.aud,
+      link.id,
+      google,
+    ]),
+  );
+  check(initial || pin === env.PHOTO_BACKUP_PIN);
   const secrets = await get("workers/scripts/photo-backup/secrets");
   check(
     Array.isArray(secrets) &&
@@ -130,6 +189,7 @@ export async function audit(env, request = fetch) {
       ),
   );
   await login(t.host, request);
+  if (initial) return { pin };
   const audience = hash(app.aud);
   const time = String(Date.now());
   return { audience, time, scope: scope(env, audience, time) };
@@ -140,8 +200,10 @@ if (import.meta.main) {
     if (env.GITHUB_EVENT_NAME === "workflow_dispatch")
       env.MANIFEST = hash("audit-only");
     const receipt = await audit(env);
-    for (const [key, value] of Object.entries(receipt))
-      appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
+    if (receipt.pin) console.log(`PHOTO_BACKUP_PIN=${receipt.pin}`);
+    else
+      for (const [key, value] of Object.entries(receipt))
+        appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
     console.log(
       "Worker, Access binding, B2 secret names and anonymous login confirmed",
     );

@@ -13,14 +13,67 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 両方の Environment は main のみ。ポリシー、会員一覧、Zone、Route の権限は不要。Editor は Worker コードを変更できるので監査には使わない。
 
-GitHub の Settings → Secrets and variables → Actions → Variables に以下を登録する。実値はコミットしない。
+### 初回だけ行う操作
 
-- `CLOUDFLARE_ACCOUNT_ID` は小文字16進32桁。
-- `PHOTO_BACKUP_TARGET` は以下のキーを持つ JSON オブジェクト。全値は文字列。会員や鍵を含めない。
-  - `worker` は Worker ID（小文字16進32桁）、`host` は既存の workers.dev ホスト名のみ。Preview URLs は無効。
-  - `app` は Access アプリ ID、`policy` は既存の共通 Allow ポリシー ID、`idp` は Google IdP ID。各値は小文字 UUID。
-  - `B2_BUCKET` と `B2_REGION` は [B2 設計](design.md) の制約に従う。キーの対象と一致させる。
-  - `SHARE_EPOCH` は新規の小文字 UUID を生成し固定する。目録の復元前には書込と閲覧を止め、新しい UUID に変更してから再開する。以前の値を再利用しない。変更すると全共有が失効する。
+1. Zero Trust → Access controls → Applications で写真用アプリを開き、アプリ ID（UUID、AUD とは別）と宛先 Worker の workers.dev ホスト名を確認する。ホスト名が見えなければ Workers & Pages → photo-backup で確認する。共通 Allow ポリシーと Google のみが紐付き、Preview URLs が無効であることを確認する。
+2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell 5.1 で下のブロック全体を一度だけ実行する。ホスト名（https:// や末尾の / を除く）とアプリ ID の入力は画面に表示されない。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
+3. 完了後、所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
+4. 配信前に下記の `MEMBERS` を登録する。監査に会員一覧の権限は不要。
+
+`PHOTO_BACKUP_MODE` と `PHOTO_BACKUP_PIN` は初回登録前に未設定にしておく。`PHOTO_BACKUP_TARGET` は両環境の **Environment secret** に同じ値を保存する。公開ログに実値を出さないため Repository variable や手動実行の入力欄には入れない。途中で停止したら同じウィンドウを保ち、登録状況を確認する。片方だけ成功した場合は同じ `$target` で未登録の環境だけ再試行し、世代を作り直さない。
+
+```powershell
+. {
+  $ErrorActionPreference = 'Stop'
+  if ($env:GH_DEBUG) { throw 'Disable GH_DEBUG first' }
+  $repo = 'ttokutake/photo-backup'
+  $account = gh api repos/ttokutake/shared-shopping-list/actions/variables/CLOUDFLARE_ACCOUNT_ID --jq '.value'
+  if ($LASTEXITCODE -ne 0 -or !$account -or $account -cnotmatch '^[0-9a-f]{32}$') { throw 'Account ID' }
+  $names = @(gh api "repos/$repo/actions/variables" --paginate --jq '.variables[].name')
+  if ($LASTEXITCODE -ne 0) { throw 'Repository variables' }
+  foreach ($name in 'PHOTO_BACKUP_MODE','PHOTO_BACKUP_PIN','PHOTO_BACKUP_TARGET') {
+    if ($names -contains $name) { throw "Already set: $name" }
+  }
+  $environments = 'cloudflare-read','cloudflare-production'
+  foreach ($environment in $environments) {
+    $keys = @(gh api "repos/$repo/environments/$environment/secrets" --paginate --jq '.secrets[].name')
+    if ($LASTEXITCODE -ne 0 -or $keys -contains 'PHOTO_BACKUP_TARGET') { throw "Check $environment" }
+  }
+  $hostnameInput = Read-Host 'photo-backup workers.dev hostname only' -AsSecureString
+  $appInput = Read-Host 'Access application ID' -AsSecureString
+  $workerHost = [Net.NetworkCredential]::new('', $hostnameInput).Password.Trim().ToLowerInvariant()
+  $application = [Net.NetworkCredential]::new('', $appInput).Password.Trim().ToLowerInvariant()
+  if ($workerHost -cnotmatch '^photo-backup\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$') { throw 'Invalid hostname' }
+  if ($application -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$') { throw 'Invalid application ID' }
+  $target = [ordered]@{
+    host = $workerHost
+    app = $application
+    B2_BUCKET = $repo.Replace('/', '-')
+    B2_REGION = 'us-west-004'
+    SHARE_EPOCH = [guid]::NewGuid().ToString()
+  } | ConvertTo-Json -Compress
+  if ($names -contains 'CLOUDFLARE_ACCOUNT_ID') {
+    $current = gh api "repos/$repo/actions/variables/CLOUDFLARE_ACCOUNT_ID" --jq '.value'
+    if ($LASTEXITCODE -ne 0 -or $current -cne $account) { throw 'Account mismatch' }
+  } else {
+    gh variable set CLOUDFLARE_ACCOUNT_ID --repo $repo --body $account
+    if ($LASTEXITCODE -ne 0) { throw 'Account variable' }
+  }
+  foreach ($environment in $environments) {
+    $target | gh secret set PHOTO_BACKUP_TARGET --repo $repo --env $environment
+    if ($LASTEXITCODE -ne 0) { throw "Target registration failed: $environment" }
+  }
+  'Ready for manual audit'
+}
+```
+
+`SHARE_EPOCH` は目録の外に固定する小文字 UUID。目録の復元前には書込と閲覧を止め、新しい UUID に両環境を更新してから再開する。以前の値を再利用しない。変更すると全共有が失効する。通常の配信では再生成しない。
+
+### 監査の範囲
+
+`infra/trust.json` は共有買い物リストの main（8004550e0df3）で確認したホスト名、Google IdP とポリシー参照のハッシュ3点。ホスト名はアプリ名部分を同リスト名に置換して共通のアカウントサブドメインを確認する。別アプリの API、一覧、ポリシー本体や会員にはアクセスしない。指定したアプリ詳細に紐付け情報がなければ停止する。
+
+初回も上記を照合し、アカウント、ホスト、Worker ID、アプリ ID、AUD、ポリシー ID、IdP ID の組全体の SHA-256 だけを候補として表示する。監査用の権限で GitHub 設定を書き換えない。固定後は値の不一致、未登録、両環境の設定差異で配信を止める。候補は配信の承認には使えない。
 
 Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には登録しない。監査は名前と型だけを確認する。B2 への疎通や鍵の有効性は判定しない。
 
