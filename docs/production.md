@@ -15,30 +15,55 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 ### 初回だけ行う操作
 
-1. Repository variable `CLOUDFLARE_ACCOUNT_ID` に共有買い物リストと同じアカウント ID（小文字16進32桁）を登録する。既に一致すれば変更しない。`PHOTO_BACKUP_MODE` と `PHOTO_BACKUP_PIN` は未設定にしておく。
-2. Workers & Pages で photo-backup の workers.dev ホスト名を確認し、Zero Trust → Access controls → Applications でこの Worker が宛先のアプリ ID（UUID、AUD とは別）を確認する。共通 Allow ポリシーと Google のみが紐付いていることを確認する。Preview URLs は無効にする。
-3. 下記の方法で1行の `PHOTO_BACKUP_TARGET` を一度だけ作り、同じ値を cloudflare-read と cloudflare-production の **Environment secret** に登録する。公開ログに実値を出さないため Repository variable や手動実行の入力欄には入れない。登録済みトークンはそのまま使う。
-4. リポジトリ所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
-5. 配信前に下記の `MEMBERS` を登録する。監査に会員一覧の権限は不要。
+1. Zero Trust → Access controls → Applications で写真用アプリを開き、アプリ ID（UUID、AUD とは別）と宛先 Worker の workers.dev ホスト名を確認する。ホスト名が見えなければ Workers & Pages → photo-backup で確認する。共通 Allow ポリシーと Google のみが紐付き、Preview URLs が無効であることを確認する。
+2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell 5.1 で下のブロック全体を一度だけ実行する。ホスト名（https:// や末尾の / を除く）とアプリ ID の入力は画面に表示されない。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
+3. 完了後、所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
+4. 配信前に下記の `MEMBERS` を登録する。監査に会員一覧の権限は不要。
 
-PowerShell での初回登録例。設定変更の承認後、両環境に対象設定がまだない場合だけ使用する。登録途中で失敗した場合は同じ `$target` で失敗分だけを再試行する。既存の世代を上書きしない。
+`PHOTO_BACKUP_MODE` と `PHOTO_BACKUP_PIN` は初回登録前に未設定にしておく。`PHOTO_BACKUP_TARGET` は両環境の **Environment secret** に同じ値を保存する。公開ログに実値を出さないため Repository variable や手動実行の入力欄には入れない。途中で停止したら同じウィンドウを保ち、登録状況を確認する。片方だけ成功した場合は同じ `$target` で未登録の環境だけ再試行し、世代を作り直さない。
 
 ```powershell
-$repo = 'ttokutake/photo-backup'
-$account = gh variable get CLOUDFLARE_ACCOUNT_ID --repo ttokutake/shared-shopping-list
-if ($LASTEXITCODE -ne 0 -or $account -cnotmatch '^[0-9a-f]{32}$') { throw 'Account ID' }
-$target = [ordered]@{
-  host = (Read-Host 'photo-backup workers.dev hostname only').Trim().ToLowerInvariant()
-  app = ([guid]::Parse((Read-Host 'Access application ID'))).ToString()
-  B2_BUCKET = (Read-Host 'Private B2 bucket name').Trim()
-  B2_REGION = (Read-Host 'B2 region').Trim()
-  SHARE_EPOCH = [guid]::NewGuid().ToString()
-} | ConvertTo-Json -Compress
-gh variable set CLOUDFLARE_ACCOUNT_ID --repo $repo --body $account
-if ($LASTEXITCODE -ne 0) { throw 'Account variable' }
-foreach ($environment in 'cloudflare-read','cloudflare-production') {
-  $target | gh secret set PHOTO_BACKUP_TARGET --repo $repo --env $environment
-  if ($LASTEXITCODE -ne 0) { throw $environment }
+. {
+  $ErrorActionPreference = 'Stop'
+  if ($env:GH_DEBUG) { throw 'Disable GH_DEBUG first' }
+  $repo = 'ttokutake/photo-backup'
+  $account = gh api repos/ttokutake/shared-shopping-list/actions/variables/CLOUDFLARE_ACCOUNT_ID --jq '.value'
+  if ($LASTEXITCODE -ne 0 -or !$account -or $account -cnotmatch '^[0-9a-f]{32}$') { throw 'Account ID' }
+  $names = @(gh api "repos/$repo/actions/variables" --paginate --jq '.variables[].name')
+  if ($LASTEXITCODE -ne 0) { throw 'Repository variables' }
+  foreach ($name in 'PHOTO_BACKUP_MODE','PHOTO_BACKUP_PIN','PHOTO_BACKUP_TARGET') {
+    if ($names -contains $name) { throw "Already set: $name" }
+  }
+  $environments = 'cloudflare-read','cloudflare-production'
+  foreach ($environment in $environments) {
+    $keys = @(gh api "repos/$repo/environments/$environment/secrets" --paginate --jq '.secrets[].name')
+    if ($LASTEXITCODE -ne 0 -or $keys -contains 'PHOTO_BACKUP_TARGET') { throw "Check $environment" }
+  }
+  $hostnameInput = Read-Host 'photo-backup workers.dev hostname only' -AsSecureString
+  $appInput = Read-Host 'Access application ID' -AsSecureString
+  $workerHost = [Net.NetworkCredential]::new('', $hostnameInput).Password.Trim().ToLowerInvariant()
+  $application = [Net.NetworkCredential]::new('', $appInput).Password.Trim().ToLowerInvariant()
+  if ($workerHost -cnotmatch '^photo-backup\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$') { throw 'Invalid hostname' }
+  if ($application -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$') { throw 'Invalid application ID' }
+  $target = [ordered]@{
+    host = $workerHost
+    app = $application
+    B2_BUCKET = $repo.Replace('/', '-')
+    B2_REGION = 'us-west-004'
+    SHARE_EPOCH = [guid]::NewGuid().ToString()
+  } | ConvertTo-Json -Compress
+  if ($names -contains 'CLOUDFLARE_ACCOUNT_ID') {
+    $current = gh api "repos/$repo/actions/variables/CLOUDFLARE_ACCOUNT_ID" --jq '.value'
+    if ($LASTEXITCODE -ne 0 -or $current -cne $account) { throw 'Account mismatch' }
+  } else {
+    gh variable set CLOUDFLARE_ACCOUNT_ID --repo $repo --body $account
+    if ($LASTEXITCODE -ne 0) { throw 'Account variable' }
+  }
+  foreach ($environment in $environments) {
+    $target | gh secret set PHOTO_BACKUP_TARGET --repo $repo --env $environment
+    if ($LASTEXITCODE -ne 0) { throw "Target registration failed: $environment" }
+  }
+  'Ready for manual audit'
 }
 ```
 
