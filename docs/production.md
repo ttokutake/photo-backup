@@ -16,7 +16,7 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 ### 初回だけ行う操作
 
 1. Zero Trust → Access controls → Applications で写真用アプリを開き、宛先が photo-backup、共通 Allow ポリシー1件、Google のみで自動転送有効、アプリのセッション期間が168時間、Preview URLs が無効であることを確認する。共通ポリシー自体の条件・期間は検査しない。
-2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell 5.1 で下のブロック全体を一度だけ実行する。Worker のホスト名とアプリ ID は自動取得する。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
+2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell で下のブロック全体を一度だけ実行する。Worker のホスト名とアプリ ID は自動取得する。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
 3. 完了後、所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
 4. 配信前に下記の `ACCESS_ALLOWED_EMAILS_JSON` を登録する。監査に会員一覧の権限は不要。
 

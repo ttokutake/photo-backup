@@ -4,7 +4,7 @@
 
 ## 開発
 
-Node 26.x と pnpm 12.31.0 を使います。
+Node.js は [.node-version](.node-version)、pnpm は [package.json](package.json) の `packageManager` に合わせてください。依存関係の固定版は [pnpm-lock.yaml](pnpm-lock.yaml)、CI で使うツールと Actions の指定は [CI ワークフロー](.github/workflows/ci.yml) で確認できます。
 
 ```sh
 pnpm install --frozen-lockfile
