@@ -116,30 +116,42 @@ async function singleApp(get) {
   if (total === undefined) await page(2, 0);
   return app;
 }
-export function reader(env, key, request) {
+export function reader(env, key, request, progress = {}) {
   check(token(key) && hex(env.CLOUDFLARE_ACCOUNT_ID, 32));
   return async function get(path) {
+    progress.api = "_NETWORK";
     const res = await request(
       `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/${path}`,
       { ...options(), headers: { Authorization: `Bearer ${key}` } },
     );
+    progress.api =
+      new Map([
+        [401, "_UNAUTHORIZED"],
+        [403, "_FORBIDDEN"],
+        [404, "_NOT_FOUND"],
+        [429, "_RATE_LIMIT"],
+      ]).get(res.status) ?? "_HTTP";
     check(res.status === 200 && !res.redirected);
+    progress.api = "_ENVELOPE";
     const body = await res.json();
     check(body.success === true);
+    progress.api = "";
     return body;
   };
 }
-export async function workerMetadata(get, t, trust = trusted) {
+export async function workerMetadata(get, t, trust = trusted, progress = {}) {
   const { result: w } = await get("workers/workers/photo-backup");
   const url = w.subdomain.url;
   const host = new URL(url).hostname;
   const origin = `https://${host}`;
   check(
-    w.name === "photo-backup" &&
-      hex(w.id, 32) &&
-      w.subdomain.enabled === true &&
-      w.subdomain.previews_enabled === false &&
-      [origin, `${origin}/`].includes(url) &&
+    w.name === "photo-backup" && hex(w.id, 32) && w.subdomain.enabled === true,
+  );
+  progress.stage = "WORKER_PREVIEWS";
+  check(w.subdomain.previews_enabled === false);
+  progress.stage = "WORKER_HOST";
+  check(
+    [origin, `${origin}/`].includes(url) &&
       /^photo-backup\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/.test(
         host,
       ) &&
@@ -161,7 +173,26 @@ function week(value) {
       168 * 3600
   );
 }
+// Only local literals reach the public log. Discard even the message and
+// cause of transport and parsing errors, which can contain private data.
+class AuditFailure extends Error {
+  constructor(code) {
+    super("Audit rejected");
+    this.code = code;
+  }
+}
+export function auditFailureCode(error) {
+  return error instanceof AuditFailure ? error.code : "INTERNAL";
+}
 export async function audit(env, request = fetch, trust = trusted) {
+  const progress = { stage: "INPUT", api: "" };
+  try {
+    return await inspect(env, request, trust, progress);
+  } catch {
+    throw new AuditFailure(progress.stage + progress.api);
+  }
+}
+async function inspect(env, request, trust, progress) {
   if (env.GITHUB_EVENT_NAME === "schedule")
     check(env.PHOTO_BACKUP_MODE === "publish" && hex(env.PHOTO_BACKUP_PIN, 64));
   const initial = env.PIN_CANDIDATE === "true";
@@ -175,10 +206,14 @@ export async function audit(env, request = fetch, trust = trusted) {
         hex(env.GITHUB_SHA, 40) &&
         env.TRUSTED_MAIN === env.GITHUB_SHA,
     );
+  progress.stage = "TARGET";
   const t = initial ? settings(env) : target(env);
-  const get = reader(env, env.CLOUDFLARE_READ_TOKEN, request);
-  const w = await workerMetadata(get, t, trust);
+  progress.stage = "READ_TOKEN";
+  const get = reader(env, env.CLOUDFLARE_READ_TOKEN, request, progress);
+  progress.stage = "WORKER_METADATA";
+  const w = await workerMetadata(get, t, trust, progress);
   function bindingOf(app) {
+    const source = progress.stage;
     const dest = one(app.destinations);
     const link = one(app.policies);
     const google = one(app.allowed_idps);
@@ -187,20 +222,31 @@ export async function audit(env, request = fetch, trust = trusted) {
       typeof app.id === "string" &&
         uuid.test(app.id) &&
         (t.app === undefined || t.app === app.id) &&
-        app.type === "self_hosted" &&
-        app.auto_redirect_to_identity === true &&
-        week(app.session_duration) &&
-        (app.aud === undefined || hex(app.aud, 64)) &&
+        app.type === "self_hosted",
+    );
+    progress.stage = `${source}_AUTO_REDIRECT`;
+    check(app.auto_redirect_to_identity === true);
+    progress.stage = `${source}_SESSION`;
+    check(week(app.session_duration));
+    progress.stage = `${source}_DESTINATION`;
+    check(
+      (app.aud === undefined || hex(app.aud, 64)) &&
         !Object.hasOwn(app, "domain") &&
         (app.self_hosted_domains === undefined ||
           equal(app.self_hosted_domains, [w.host])) &&
-        (equal(dest, binding) || equal(dest, { ...binding, uri: w.host })) &&
-        typeof google === "string" &&
-        uuid.test(google) &&
-        app.read_service_tokens_from_header === undefined &&
+        (equal(dest, binding) || equal(dest, { ...binding, uri: w.host })),
+    );
+    progress.stage = `${source}_IDP`;
+    check(typeof google === "string" && uuid.test(google));
+    progress.stage = `${source}_BYPASS`;
+    check(
+      app.read_service_tokens_from_header === undefined &&
         [undefined, false].includes(app.allow_authenticate_via_warp) &&
-        [undefined, false].includes(app.options_preflight_bypass) &&
-        typeof link?.id === "string" &&
+        [undefined, false].includes(app.options_preflight_bypass),
+    );
+    progress.stage = `${source}_POLICY`;
+    check(
+      typeof link?.id === "string" &&
         uuid.test(link.id) &&
         link.precedence === 1 &&
         [undefined, true].includes(link.reusable) &&
@@ -208,10 +254,13 @@ export async function audit(env, request = fetch, trust = trusted) {
     );
     return { google, link };
   }
+  progress.stage = "APP_LIST";
   const listed = await singleApp(get);
   const first = bindingOf(listed);
+  progress.stage = "APP_DETAIL";
   const { result: app } = await get(`access/apps/${listed.id}`);
   const { google, link } = bindingOf(app);
+  progress.stage = "APP_CONSISTENCY";
   check(
     app.id === listed.id &&
       typeof app.name === "string" &&
@@ -225,17 +274,21 @@ export async function audit(env, request = fetch, trust = trusted) {
       (listed.aud === undefined || listed.aud === app.aud),
   );
   // Match the shared policy reference and Google IdP even on the first run.
+  progress.stage = "POLICY_REFERENCE";
   check(
     hash(
       JSON.stringify(["access-policy-v1", env.CLOUDFLARE_ACCOUNT_ID, link.id]),
-    ) === trust.policyTag &&
-      hash(
-        JSON.stringify([
-          "basketball-news/access/google-selector/v1",
-          env.CLOUDFLARE_ACCOUNT_ID,
-          google,
-        ]),
-      ) === trust.googleSelector,
+    ) === trust.policyTag,
+  );
+  progress.stage = "IDP_REFERENCE";
+  check(
+    hash(
+      JSON.stringify([
+        "basketball-news/access/google-selector/v1",
+        env.CLOUDFLARE_ACCOUNT_ID,
+        google,
+      ]),
+    ) === trust.googleSelector,
   );
   // Only the digest crosses the initial, manual review boundary.
   const pin = hash(
@@ -250,7 +303,9 @@ export async function audit(env, request = fetch, trust = trusted) {
       google,
     ]),
   );
+  progress.stage = "PIN";
   check(initial || pin === env.PHOTO_BACKUP_PIN);
+  progress.stage = "SECRET_NAMES";
   const { result: secrets } = await get("workers/scripts/photo-backup/secrets");
   check(
     Array.isArray(secrets) &&
@@ -265,7 +320,9 @@ export async function audit(env, request = fetch, trust = trusted) {
         ].includes(s.name),
       ),
   );
+  progress.stage = "ANONYMOUS_REDIRECT";
   await login(w.host, request);
+  progress.stage = "RECEIPT";
   if (initial) return { pin };
   if (["schedule", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME))
     return {};
@@ -284,8 +341,8 @@ if (import.meta.main) {
     console.log(
       "Worker, Access binding, B2 secret names and anonymous login confirmed",
     );
-  } catch {
-    console.error("Access audit failed. No release authorized.");
+  } catch (error) {
+    console.error(`ACCESS_AUDIT_${auditFailureCode(error)}`);
     process.exitCode = 1;
   }
 }
