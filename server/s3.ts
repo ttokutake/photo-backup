@@ -1,4 +1,5 @@
 import { block, hash, maxFile } from "../shared/backup";
+import { storage } from "./config";
 
 export type StorageEnv = {
   B2_BUCKET: string;
@@ -49,8 +50,7 @@ export async function s3(env: StorageEnv, file: string, op: Operation) {
   if (
     !id ||
     !secret ||
-    !/^us-west-\d{3}$/.test(region) ||
-    !/^[a-z0-9][a-z0-9-]{4,48}[a-z0-9]$/.test(bucket) ||
+    !storage(bucket, region) ||
     !/^[a-z0-9-]+\.(jpg|mp4|png|mov|heic|heif|webp)$/.test(file)
   )
     throw Error("invalid storage configuration");

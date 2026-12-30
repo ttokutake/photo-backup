@@ -11,13 +11,13 @@
 <script type="module" src="/src/main.ts"></script>
 </head>
 <body>
-<header><svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" fill="#18635a"/><circle cx="21" cy="10" r="3" fill="#ffe8a7"/><path d="M5 22L12 12L18 20L22 16L27 23H5Z" fill="white"/></svg>Photo Backup<small>合成データ</small><button type="button" id="reload">更新</button></header>
+<header><svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" fill="#18635a"/><circle cx="21" cy="10" r="3" fill="#ffe8a7"/><path d="M5 22L12 12L18 20L22 16L27 23H5Z" fill="white"/></svg>Photo Backup<small></small><button type="button" id="reload">更新</button></header>
 <main>
 <div class="toolbar"><h1>ライブラリ</h1><button type="button" id="pick" disabled>＋ 追加</button><button type="button" id="select" disabled>選択</button></div>
 <input id="files" type="file" accept="image/*,video/*" multiple hidden>
 <div id="backup" hidden>
 <h2>バックアップする項目</h2>
-<p>ローカル試験用です。合成データだけを選んでください。再開には同じファイルを選び直せます。</p>
+<p><span id="destination"></span>再開には同じファイルを選び直せます。</p>
 <div id="candidates"></div>
 <progress id="progress" aria-label="バックアップの進捗" hidden></progress>
 <p id="total" aria-live="polite"></p>

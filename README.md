@@ -25,6 +25,8 @@ pnpm dev
 ```sh
 pnpm check
 pnpm test
+bash infra/check-main.test.sh
+node infra/release.test.mjs
 pnpm build
 pnpm exec playwright install --with-deps chromium webkit
 pnpm test:e2e
@@ -33,3 +35,5 @@ pnpm test:e2e
 Chrome 導入済みの CI は Chrome と WebKit を使います。システム Chromium だけで確認する場合は `CHROMIUM_PATH=/usr/bin/chromium pnpm test:e2e --project=chromium` を使います。build は Vite と Wrangler dry-run、E2E は生成した Worker を workerd で起動します。デプロイは行いません。
 
 [操作と制約](docs/spec.md)・[権限、保存方式、計測](docs/design.md)
+
+[配信前監査と GitHub Actions の設定](docs/production.md)（既定では配信無効）

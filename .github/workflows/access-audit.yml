@@ -1,0 +1,59 @@
+name: Production Access audit
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      manifest:
+        type: string
+        required: true
+    outputs:
+      audience:
+        value: ${{ jobs.audit.outputs.audience }}
+      time:
+        value: ${{ jobs.audit.outputs.time }}
+      scope:
+        value: ${{ jobs.audit.outputs.scope }}
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+
+jobs:
+  audit:
+    if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      github.run_attempt == '1' && github.repository == 'ttokutake/photo-backup' &&
+      github.repository_id == '1517742452' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: cloudflare-read
+    outputs:
+      audience: ${{ steps.inspect.outputs.audience }}
+      time: ${{ steps.inspect.outputs.time }}
+      scope: ${{ steps.inspect.outputs.scope }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            infra
+            server/config.ts
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash infra/check-main.sh
+      - id: inspect
+        env:
+          TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
+          MANIFEST: ${{ inputs.manifest }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          PHOTO_BACKUP_TARGET: ${{ vars.PHOTO_BACKUP_TARGET }}
+          CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
+        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.mjs
