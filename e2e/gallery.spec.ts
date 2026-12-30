@@ -239,7 +239,7 @@ test("mobile gallery, playback and transfer counts", async ({
     .toBe(true);
   await report("play + seek");
   await page.getByText("閉じる").click();
-  await page.getByRole("button", { name: "更新" }).click();
+  await page.reload();
   await ready();
   await report("reload");
   await page.goto("about:blank");

@@ -12,7 +12,7 @@ let cursor = "";
 const gallery = find("#gallery");
 const status = find("[role=status]");
 const retry = find("#retry");
-const dialog = find<HTMLDialogElement>("dialog");
+const dialog = find<HTMLDialogElement>("#preview");
 const viewer = find("#viewer");
 const download = find<HTMLAnchorElement>("a");
 const filters = document.querySelectorAll<HTMLButtonElement>("nav button");
@@ -224,8 +224,7 @@ async function loadPage(append: boolean, preservePicker = false) {
     if (!who || (append && who !== member)) throw Error();
     const storage = result.headers.get("X-Photo-Storage");
     if (storage !== "local" && storage !== "b2") throw Error();
-    find("header small").textContent =
-      storage === "local" ? "合成データ" : "B2";
+    find("header small").hidden = storage !== "local";
     find("#destination").textContent =
       storage === "local"
         ? "ローカル試験用です。合成データだけを選んでください。"
@@ -253,4 +252,3 @@ retry.onclick = refresh;
 document.addEventListener("visibilitychange", () => loadPage(false, true));
 window.addEventListener("pagehide", () => clear());
 refresh();
-find("#reload").onclick = () => location.reload();

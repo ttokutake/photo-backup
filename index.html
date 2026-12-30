@@ -11,7 +11,7 @@
 <script type="module" src="/src/main.ts"></script>
 </head>
 <body>
-<header><svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" fill="#18635a"/><circle cx="21" cy="10" r="3" fill="#ffe8a7"/><path d="M5 22L12 12L18 20L22 16L27 23H5Z" fill="white"/></svg>Photo Backup<small></small><button type="button" id="reload">更新</button></header>
+<header><svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" fill="#18635a"/><circle cx="21" cy="10" r="3" fill="#ffe8a7"/><path d="M5 22L12 12L18 20L22 16L27 23H5Z" fill="white"/></svg>Photo Backup<small hidden>合成データ</small><button type="button" id="openSettings" aria-haspopup="dialog" disabled>設定</button></header>
 <main>
 <div class="toolbar"><h1>ライブラリ</h1><button type="button" id="pick" disabled>＋ 追加</button><button type="button" id="select" disabled>選択</button></div>
 <input id="files" type="file" accept="image/*,video/*" multiple hidden>
@@ -20,7 +20,6 @@
 <p id="scanning" hidden aria-live="polite"></p>
 <div id="backup" hidden>
 <div id="meter">
-<label id="network"><input type="checkbox" id="wifi" autocomplete="off">Wi-Fi 接続時のみ送信</label>
 <p id="connection" aria-live="polite"></p>
 <p id="total" aria-live="polite"></p>
 <div id="details" hidden>
@@ -52,9 +51,15 @@
 <div id="gallery"></div><button type="button" id="more" hidden>さらに読み込む</button>
 </div>
 </main>
-<dialog aria-labelledby="title">
+<dialog id="preview" aria-labelledby="title">
 <form method="dialog"><h2 id="title">プレビュー</h2><button type="button" id="share" hidden>相手に共有</button><button type="submit">閉じる</button></form>
 <div id="viewer"></div>
 <footer><button type="button" id="prev" aria-label="前へ">‹</button><a href="/" download>原本をダウンロード ↓</a><button type="button" id="next" aria-label="次へ">›</button></footer>
+</dialog>
+<dialog id="settings" aria-labelledby="settingsTitle">
+<form method="dialog"><h2 id="settingsTitle">設定</h2><button type="submit">完了</button></form>
+<label id="network"><input type="checkbox" id="wifi" autocomplete="off">Wi-Fi 接続時のみ送信</label>
+<p>このブラウザで自分のバックアップにのみ適用します。</p>
+<p id="networkStatus" aria-live="polite"></p>
 </dialog>
 </body></html>

@@ -113,7 +113,6 @@ export function backup(
   const currentFile = find("#current");
   const results = find("#results");
   const volume = find("#volume");
-  const reload = find<HTMLButtonElement>("#reload");
   const rows = new Map<Candidate, HTMLSpanElement>();
   let scan: FileList | null = null;
   const pageSize = 50;
@@ -126,7 +125,14 @@ export function backup(
   let suspended = "";
   let emptyFolder = false;
   const wifi = find<HTMLInputElement>("#wifi");
-  const notice = find("#connection");
+  const settings = find<HTMLDialogElement>("#settings");
+  const openSettings = find<HTMLButtonElement>("#openSettings");
+  const notice = find("#networkStatus");
+  const warning = find("#connection");
+  openSettings.onclick = () => {
+    checkConnection();
+    settings.showModal();
+  };
   const preferenceKey = () => `photo-backup:wifi:${member()}`;
   let temporary = false;
   let preferenceOwner = "";
@@ -151,6 +157,8 @@ export function backup(
             : "Wi-Fi 未接続のため送信できません。";
     if (temporary)
       notice.textContent += " 設定を保存できません。次回も確認してください。";
+    warning.hidden = !blocked() && !temporary;
+    warning.textContent = warning.hidden ? "" : notice.textContent;
     if (controller && blocked()) {
       controller.abort("wifi");
       run.disabled = true;
@@ -200,13 +208,15 @@ export function backup(
   checkConnection();
   function clear(preservePicker = false) {
     generation++;
+    settings.close();
+    openSettings.disabled = true;
     wifi.disabled = false;
     if (controller) {
       controller.abort();
       stage.textContent = "画面を離れたため中断しました。再開できます。";
       run.textContent = "再開";
     }
-    reload.disabled = cancel.disabled = false;
+    cancel.disabled = false;
     rows.clear();
     controller = undefined;
     list.replaceChildren();
@@ -301,11 +311,8 @@ export function backup(
     suspended = "";
     loadPreference();
     scanning.hidden = !choosing && !scan;
-    if (scan) {
-      reload.disabled = true;
-      return;
-    }
-    pick.disabled = folder.disabled = false;
+    if (scan) return;
+    openSettings.disabled = pick.disabled = folder.disabled = false;
     if (!candidates.length && !skipped && !emptyFolder) return;
     panel.hidden = false;
     find("#library").hidden = true;
@@ -364,7 +371,11 @@ export function backup(
         return;
       }
       scan = files;
-      pick.disabled = folder.disabled = run.disabled = reload.disabled = true;
+      openSettings.disabled =
+        pick.disabled =
+        folder.disabled =
+        run.disabled =
+          true;
       panel.hidden = true;
       scanning.hidden = !member();
       const total = files.length;
@@ -393,7 +404,6 @@ export function backup(
       source.value = "";
       scan = null;
       scanning.hidden = details.hidden = true;
-      reload.disabled = false;
       run.textContent = "バックアップ開始";
       if (member()) ready();
     };
@@ -465,7 +475,7 @@ export function backup(
     count();
     render();
     run.textContent = "一時停止";
-    wifi.disabled = reload.disabled = cancel.disabled = true;
+    openSettings.disabled = wifi.disabled = cancel.disabled = true;
     find("#meter").scrollIntoView({ block: "start" });
     for (const c of chosen) {
       const { file, type } = c;
@@ -552,7 +562,7 @@ export function backup(
     }
     if (current !== generation) return;
     controller = undefined;
-    wifi.disabled = reload.disabled = cancel.disabled = false;
+    openSettings.disabled = wifi.disabled = cancel.disabled = false;
     checkConnection();
     cancel.textContent = "一覧へ";
     render();
