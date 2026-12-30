@@ -181,8 +181,8 @@ function populate(data: Media[]) {
 }
 function clear(preservePicker = false) {
   pending?.abort();
-  member = "";
   picker.clear(preservePicker);
+  member = "";
   dialog.close();
   release();
   gallery.replaceChildren();

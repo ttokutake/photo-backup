@@ -80,6 +80,7 @@ type Candidate = {
   status?: string;
   done: boolean;
   hashes?: string[];
+  sent?: number;
 };
 function size(n: number) {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
@@ -106,6 +107,15 @@ export function backup(
   const back = find<HTMLButtonElement>("#backPage");
   const next = find<HTMLButtonElement>("#nextPage");
   const excluded = find("#excluded");
+  const scanning = find("#scanning");
+  const details = find("#details");
+  const stage = find("#stage");
+  const currentFile = find("#current");
+  const results = find("#results");
+  const volume = find("#volume");
+  const reload = find<HTMLButtonElement>("#reload");
+  const rows = new Map<Candidate, HTMLSpanElement>();
+  let scan: FileList | null = null;
   const pageSize = 50;
   let offset = 0;
   let skipped = 0;
@@ -115,26 +125,116 @@ export function backup(
   let choosing = "";
   let suspended = "";
   let emptyFolder = false;
+  const wifi = find<HTMLInputElement>("#wifi");
+  const notice = find("#connection");
+  const preferenceKey = () => `photo-backup:wifi:${member()}`;
+  let temporary = false;
+  let preferenceOwner = "";
+  const network = () =>
+    (
+      navigator as Navigator & {
+        connection?: EventTarget & { type?: string };
+      }
+    ).connection;
+  const blocked = () =>
+    wifi.checked && (!navigator.onLine || network()?.type !== "wifi");
+  function checkConnection() {
+    const type = network()?.type;
+    notice.textContent = !wifi.checked
+      ? "Wi-Fi 制限なし ・ モバイル通信料にご注意ください。"
+      : !navigator.onLine
+        ? "オフラインです。接続後に操作してください。"
+        : type === "wifi"
+          ? "Wi-Fi 接続を確認しました。"
+          : !type || type === "unknown"
+            ? "Wi-Fi を確認できないため送信を停止しています。端末のモバイルデータ通信をオフにしてから制限を解除してください。"
+            : "Wi-Fi 未接続のため送信できません。";
+    if (temporary)
+      notice.textContent += " 設定を保存できません。次回も確認してください。";
+    if (controller && blocked()) {
+      controller.abort("wifi");
+      run.disabled = true;
+      stage.textContent = "接続が変わったため停止中…";
+    } else if (!controller && !panel.hidden) count();
+  }
+  function loadPreference() {
+    if (temporary && preferenceOwner === member()) return;
+    preferenceOwner = member();
+    try {
+      wifi.checked = localStorage.getItem(preferenceKey()) === "1";
+      temporary = false;
+    } catch {
+      // The previous preference cannot be verified. Require a conscious choice.
+      wifi.checked = temporary = true;
+    }
+  }
+  wifi.onchange = () => {
+    if (
+      !wifi.checked &&
+      !window.confirm(
+        "Wi-Fi 制限を解除するとモバイル通信料がかかる場合があります。この端末で制限を解除しますか？",
+      )
+    ) {
+      wifi.checked = true;
+      return;
+    }
+    try {
+      localStorage.setItem(preferenceKey(), wifi.checked ? "1" : "0");
+      temporary = false;
+    } catch {
+      temporary = true;
+    }
+    checkConnection();
+  };
+  // A restriction enabled in another tab takes effect here too. Never relax
+  // a running upload because another tab disabled its own restriction.
+  window.addEventListener("storage", (event) => {
+    if (event.key === preferenceKey() && event.newValue === "1") {
+      wifi.checked = true;
+      checkConnection();
+    }
+  });
+  network()?.addEventListener("change", checkConnection);
+  window.addEventListener("offline", checkConnection);
+  window.addEventListener("online", checkConnection);
+  checkConnection();
   function clear(preservePicker = false) {
     generation++;
-    controller?.abort();
+    wifi.disabled = false;
+    if (controller) {
+      controller.abort();
+      stage.textContent = "画面を離れたため中断しました。再開できます。";
+      run.textContent = "再開";
+    }
+    reload.disabled = cancel.disabled = false;
+    rows.clear();
     controller = undefined;
     list.replaceChildren();
     panel.hidden = true;
     find("#library").hidden = false;
     pick.disabled = folder.disabled = true;
     find("#select").hidden = false;
-    if (preservePicker && (choosing || suspended)) {
-      suspended ||= choosing;
+    scanning.hidden = true;
+    if (
+      preservePicker &&
+      (choosing || suspended || scan || candidates.length)
+    ) {
+      suspended ||= choosing || member();
       return;
     }
+    scan = null;
     choosing = suspended = "";
     input.value = directory.value = "";
     candidates = [];
     offset = skipped = 0;
     emptyFolder = false;
     summary.textContent = excluded.textContent = "";
-    progress.hidden = true;
+    details.hidden = true;
+    currentFile.textContent =
+      stage.textContent =
+      results.textContent =
+      volume.textContent =
+        "";
     run.textContent = "バックアップ開始";
     cancel.textContent = "取り消す";
     cancel.disabled = false;
@@ -155,10 +255,21 @@ export function backup(
     all.checked = selected > 0 && selected === available;
     all.disabled = !!controller || !available;
     clearFiles.disabled = pick.disabled = folder.disabled = !!controller;
-    summary.textContent = `${selected}件 ・ ${size(bytes)}`;
-    run.disabled = !selected;
+    if (details.hidden) summary.textContent = `${selected}件 ・ ${size(bytes)}`;
+    run.disabled = !selected || (!controller && blocked());
+  }
+  function changeSelection() {
+    details.hidden = true;
+    run.textContent = "バックアップ開始";
+    checkConnection();
+  }
+  function showStatus(row: HTMLSpanElement, c: Candidate) {
+    row.textContent = c.status ?? size(c.file.size);
+    if (c.done)
+      row.dataset.saved = c.status === "保存済み" ? "existing" : "new";
   }
   function render() {
+    rows.clear();
     list.replaceChildren();
     list.scrollTop = 0;
     const end = Math.min(offset + pageSize, candidates.length);
@@ -175,10 +286,11 @@ export function backup(
       box.disabled = c.done || !!controller;
       box.onchange = () => {
         c.checked = box.checked;
-        count();
+        changeSelection();
       };
       const state = document.createElement("span");
-      state.textContent = c.status ?? size(c.file.size);
+      rows.set(c, state);
+      showStatus(state, c);
       label.append(box, c.file.webkitRelativePath || c.file.name, state);
       list.append(label);
     }
@@ -187,6 +299,12 @@ export function backup(
     // Mobile file pickers can hide the page. Resume only for the same member.
     if (suspended && suspended !== member()) clear();
     suspended = "";
+    loadPreference();
+    scanning.hidden = !choosing && !scan;
+    if (scan) {
+      reload.disabled = true;
+      return;
+    }
     pick.disabled = folder.disabled = false;
     if (!candidates.length && !skipped && !emptyFolder) return;
     panel.hidden = false;
@@ -198,7 +316,7 @@ export function backup(
       skipped ? `対象外 ${skipped}件（非対応形式・空・15 GB超）` : "",
     ].join("");
     render();
-    count();
+    checkConnection();
   }
   clearFiles.onclick = () => {
     if (candidates.some((c) => c.done)) return void refresh();
@@ -208,7 +326,7 @@ export function backup(
   all.onchange = () => {
     for (const c of candidates) if (!c.done) c.checked = all.checked;
     render();
-    count();
+    changeSelection();
   };
   back.onclick = () => {
     offset -= pageSize;
@@ -225,22 +343,46 @@ export function backup(
     let openedBy = "";
     button.onclick = () => {
       openedBy = choosing = member();
+      scanning.textContent =
+        "端末からのファイル一覧を待っています。まだ送信していません。";
+      scanning.hidden = false;
       source.click();
     };
     source.oncancel = () => {
+      scanning.hidden = true;
       openedBy = choosing = "";
     };
-    source.onchange = () => {
+    source.onchange = async () => {
       const active = member() || suspended;
       const changed = openedBy && openedBy !== active;
       openedBy = choosing = "";
-      if (controller || !active || changed) {
+      const files = source.files;
+      if (scan) return;
+      scanning.hidden = true;
+      if (!files || controller || !active || changed) {
         source.value = "";
         return;
       }
-      if (!source.files) return;
-      emptyFolder = source === directory && !source.files.length;
-      for (const file of source.files) {
+      scan = files;
+      pick.disabled = folder.disabled = run.disabled = reload.disabled = true;
+      panel.hidden = true;
+      scanning.hidden = !member();
+      const total = files.length;
+      emptyFolder = source === directory && !total;
+      // Give the browser time to paint between batches, without opening files.
+      let last = 0;
+      for (let i = 0; i < total; i++) {
+        if (
+          total > 250 &&
+          i % 100 === 0 &&
+          (!i || performance.now() - last >= 40)
+        ) {
+          scanning.textContent = `候補を確認中 ${i} / ${total}件 ・ 未送信`;
+          await new Promise((resolve) => setTimeout(resolve, 16));
+          if (files !== scan) return;
+          last = performance.now();
+        }
+        const file = files[i];
         const type = format(file);
         if (!type || !file.size || file.size > maxFile) {
           skipped++;
@@ -249,7 +391,10 @@ export function backup(
         candidates.push({ file, type, checked: true, done: false });
       }
       source.value = "";
-      progress.hidden = true;
+      scan = null;
+      scanning.hidden = details.hidden = true;
+      reload.disabled = false;
+      run.textContent = "バックアップ開始";
       if (member()) ready();
     };
   }
@@ -259,9 +404,13 @@ export function backup(
   run.onclick = async () => {
     if (controller) {
       controller.abort();
+      run.disabled = true;
+      stage.textContent = "停止中…";
       return;
     }
-    if (!member() || panel.hidden) return;
+    if (!member() || panel.hidden || scan || run.disabled) return;
+    checkConnection();
+    if (blocked()) return;
     const current = generation;
     controller = new AbortController();
     const { signal } = controller;
@@ -271,6 +420,7 @@ export function backup(
       body: BodyInit,
       method = "PUT",
     ): Promise<Receipt> => {
+      if (!signal.aborted && blocked()) checkConnection();
       signal.throwIfAborted();
       const result = await fetch(path, {
         method,
@@ -283,25 +433,58 @@ export function backup(
       return result.json();
     };
     const chosen = candidates.filter((c) => c.checked && !c.done);
+    let processedBytes = 0,
+      saved = 0,
+      duplicates = 0,
+      sent = 0,
+      bytes = 0;
+    for (const c of candidates) {
+      if (!c.checked && !c.done) continue;
+      if (c.done) {
+        processedBytes += c.file.size;
+        if (c.status === "保存済み") duplicates++;
+        else saved++;
+      }
+      bytes += c.file.size;
+      sent += c.sent ?? 0;
+    }
+    const total = chosen.length + saved + duplicates;
+    details.hidden = false;
+    progress.max = total;
+    const updateVolume = () => {
+      volume.textContent = `処理済み ${size(processedBytes)} / ${size(bytes)}\n原本の送信確認済み ${size(sent)}`;
+    };
+    const update = (failed = 0) => {
+      const processed = saved + duplicates;
+      progress.value = processed;
+      summary.textContent = `処理済み ${processed} / ${total}件（${Math.floor((processed * 100) / total)}%）`;
+      results.textContent = `新規 ${saved} ・ 保存済み ${duplicates} ・ 失敗 ${failed}`;
+      updateVolume();
+    };
+    update();
     count();
     render();
     run.textContent = "一時停止";
-    cancel.disabled = true;
-    progress.hidden = false;
-    progress.max = chosen.reduce((n, c) => n + c.file.size, 0) || 1;
-    progress.value = 0;
-    let sent = 0;
-    for (const [index, c] of chosen.entries()) {
+    wifi.disabled = reload.disabled = cancel.disabled = true;
+    find("#meter").scrollIntoView({ block: "start" });
+    for (const c of chosen) {
       const { file, type } = c;
       try {
+        currentFile.textContent = `${saved + duplicates + 1}件目 ・ ${file.name}`;
+        const activeRow = rows.get(c);
+        if (activeRow) activeRow.textContent = "処理中";
         const describe = (text: string) => {
-          summary.textContent = `${index + 1}/${chosen.length}件 ・ ${file.name} ・ ${text}`;
+          if (current === generation && !signal.aborted)
+            stage.textContent = text;
         };
-        describe("照合中");
+        describe("内容を確認中");
+        let lastPercent = 0;
         c.hashes ??= await fingerprint(file, signal, (n) => {
-          if (current === generation)
-            describe(`照合 ${Math.floor((n * 100) / file.size)}%`);
+          const percent = Math.floor((n * 100) / file.size);
+          if (lastPercent !== percent) describe(`内容を確認中 ${percent}%`);
+          lastPercent = percent;
         });
+        describe("保存済みの原本と照合中");
         const start = await send(
           "/api/uploads",
           JSON.stringify({
@@ -317,21 +500,36 @@ export function backup(
           const base = `/api/uploads/${start.id}/`;
           for (let i = start.next; i < c.hashes.length; i++) {
             const offset = i * block;
-            describe(`${size(offset)} / ${size(file.size)}`);
-            progress.value = sent + offset;
+            describe(
+              `送信中 ・ ${size(file.size)}（${i + 1}/${c.hashes.length}分割）`,
+            );
             await send(base + i, file.slice(offset, offset + block));
             signal.throwIfAborted();
+            const acknowledged = Math.min(block, file.size - offset);
+            c.sent = (c.sent ?? 0) + acknowledged;
+            sent += acknowledged;
+            updateVolume();
           }
+          describe("サムネイルを作成中");
+          const preview = await thumbnail(file, type);
           describe("保存を確認中");
-          await send(`${base}finish`, await thumbnail(file, type));
+          await send(`${base}finish`, preview);
           signal.throwIfAborted();
         }
         c.done = true;
         c.checked = false;
         delete c.hashes;
         c.status = start.complete ? "保存済み" : "完了";
-        sent += file.size;
-        progress.value = sent;
+        processedBytes += file.size;
+        if (start.complete) duplicates++;
+        else saved++;
+        const row = rows.get(c);
+        if (row) {
+          showStatus(row, c);
+          const box = row.parentElement?.querySelector("input");
+          if (box) box.checked = false;
+        }
+        update();
       } catch (error) {
         if (current !== generation) return;
         offset = Math.floor(candidates.indexOf(c) / pageSize) * pageSize;
@@ -340,20 +538,30 @@ export function backup(
           : error instanceof Error && error.message === "507"
             ? "容量不足"
             : "未完了";
+        stage.textContent =
+          signal.reason === "wifi"
+            ? "Wi-Fi を確認できず中断しました。接続後に再開を押してください。"
+            : signal.aborted
+              ? "一時停止しました"
+              : c.status === "容量不足"
+                ? "容量不足のため停止しました"
+                : "処理に失敗しました。接続やファイルを確認してください。";
+        update(signal.aborted ? 0 : 1);
         break;
       }
     }
     if (current !== generation) return;
     controller = undefined;
-    cancel.disabled = false;
+    wifi.disabled = reload.disabled = cancel.disabled = false;
+    checkConnection();
     cancel.textContent = "一覧へ";
     render();
-    count();
-    if (run.disabled) {
-      summary.textContent = `完了・保存済み ${candidates.filter((c) => c.done).length}件`;
+    if (saved + duplicates === total) {
+      summary.textContent = `完了・保存済み ${total}件`;
+      currentFile.textContent = "";
+      stage.textContent = "処理完了 100%";
       run.textContent = "バックアップ開始";
     } else {
-      summary.textContent = "未完了の項目は再開できます";
       run.textContent = "再開";
     }
   };

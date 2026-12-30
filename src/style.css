@@ -229,7 +229,7 @@ a:hover {
 #progress {
   width: 100%;
   accent-color: #18635a;
-  margin-top: 12px;
+  display: block;
 }
 #pick,
 #begin {
@@ -260,12 +260,14 @@ a:hover {
   width: 100%;
   margin-bottom: 12px;
 }
+#network,
 #backup .toolbar label {
   display: flex;
   align-items: center;
   gap: 6px;
   min-height: 44px;
 }
+#wifi,
 #all {
   width: 21px;
   height: 21px;
@@ -281,4 +283,56 @@ a:hover {
 }
 #total {
   overflow-wrap: anywhere;
+}
+#meter {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: white;
+  padding: 10px 0;
+  border-bottom: 1px solid #dce3df;
+  margin-bottom: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#meter p {
+  margin: 4px 0;
+}
+#meter #total {
+  font-size: 17px;
+  font-weight: 700;
+}
+#details {
+  margin: 8px 0;
+  font-size: 14px;
+}
+#current {
+  margin-top: 8px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#meter #connection,
+#stage,
+#scanning {
+  color: #12574c;
+  overflow-wrap: anywhere;
+}
+#scanning {
+  padding: 14px;
+  background: #e1eee9;
+  border-radius: 12px;
+}
+#volume {
+  white-space: pre-line;
+}
+#candidates [data-saved] {
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #ddf4e9;
+  color: #14523f;
+  font-weight: 600;
+}
+#candidates [data-saved="existing"] {
+  background: #e6eefb;
+  color: #294777;
 }

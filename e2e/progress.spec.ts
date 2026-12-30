@@ -1,0 +1,342 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { expect, type Page, test } from "@playwright/test";
+import { block } from "../shared/backup";
+
+const jpeg = "tests/fixtures/night.jpg";
+async function setup(page: Page, type?: string) {
+  await page.addInitScript((value) => {
+    const network = Object.assign(new EventTarget(), {
+      type: value,
+      effectiveType: "4g",
+    });
+    Object.defineProperty(navigator, "connection", {
+      value: value ? network : undefined,
+    });
+    window.addEventListener("test-network", (event) => {
+      network.type = (event as CustomEvent).detail;
+      network.dispatchEvent(new Event("change"));
+    });
+  }, type);
+  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+  await page.goto("/");
+  await expect(page.locator("#pick")).toBeEnabled();
+}
+function change(page: Page, type: string) {
+  return page.evaluate((detail) => {
+    window.dispatchEvent(new CustomEvent("test-network", { detail }));
+  }, type);
+}
+test("Wi-Fi only fails closed without type support and normal mode still works", async ({
+  page,
+}) => {
+  await setup(page);
+  let writes = 0;
+  page.on("request", (r) => {
+    if (r.method() !== "GET") writes++;
+  });
+  await page.locator("#files").setInputFiles(jpeg);
+  await expect(page.locator("#wifi")).not.toBeChecked();
+  await page.locator("#wifi").check();
+  await expect(page.locator("#connection")).toContainText("確認できない");
+  await expect(page.locator("#begin")).toBeDisabled();
+  await page.reload();
+  await expect(page.locator("#pick")).toBeEnabled();
+  await page.locator("#files").setInputFiles(jpeg);
+  await expect(page.locator("#wifi")).toBeChecked();
+  await expect(page.locator("#begin")).toBeDisabled();
+  expect(writes).toBe(0);
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.locator("#wifi").click();
+  await expect(page.locator("#wifi")).toBeChecked();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator("#wifi").uncheck();
+  await page.locator("#begin").click();
+  await expect(page.locator("#stage")).toContainText("100%");
+  expect(writes).toBe(3);
+  await expect(page.locator("#wifi")).not.toBeChecked();
+});
+test("connection loss aborts an in-flight part and requires explicit resume", async ({
+  page,
+}) => {
+  await setup(page, "cellular");
+  const buffer = Buffer.concat([
+    readFileSync("tests/fixtures/dune.mp4"),
+    Buffer.alloc(block),
+  ]);
+  await page
+    .locator("#files")
+    .setInputFiles({ name: "film.mp4", mimeType: "video/mp4", buffer });
+  await expect(page.locator("#wifi")).not.toBeChecked();
+  await page.locator("#wifi").check();
+  const button = page.locator("#begin");
+  await expect(button).toBeDisabled();
+  await change(page, "unknown");
+  await expect(button).toBeDisabled();
+  await change(page, "wifi");
+  const parts: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/uploads/*/*", async (route) => {
+    const part = route.request().url().split("/").pop() || "";
+    parts.push(part);
+    if (parts.length === 2) {
+      await gate.promise;
+      await route.abort().catch(() => {});
+    } else await route.continue();
+  });
+  await button.click();
+  await expect.poll(() => parts.length, { timeout: 12000 }).toBe(2);
+  await expect(page.locator("#volume")).toContainText("8.4 MB");
+  await expect(page.locator("#stage")).toContainText("2/2");
+  await expect(page.locator("#total")).toContainText("0 / 1件");
+  await change(page, "cellular");
+  await expect(button).toHaveText("再開");
+  gate.resolve();
+  await expect(button).toBeDisabled();
+  await expect(page.locator("#stage")).toContainText("中断");
+  await change(page, "wifi");
+  await expect(button).toBeEnabled();
+  expect(parts).toEqual(["0", "1"]);
+  await button.click();
+  await expect(page.locator("#stage")).toContainText("100%", {
+    timeout: 12000,
+  });
+  await expect(page.locator("#volume")).toHaveText(
+    "処理済み 8.6 MB / 8.6 MB 原本の送信確認済み 8.6 MB",
+  );
+  expect(parts).toEqual(["0", "1", "1", "finish"]);
+});
+test("slow upload, error and duplicate show distinct counts and keep controls visible", async ({
+  page,
+}) => {
+  await setup(page, "wifi");
+  const buffer = readFileSync(jpeg);
+  const files = Array.from({ length: 55 }, (_, i) => ({
+    name: `${"long".repeat(38)}${i}.jpg`,
+    mimeType: "image/jpeg",
+    buffer,
+  }));
+  await page.locator("#files").setInputFiles(files);
+  const request = Promise.withResolvers<void>();
+  let attempts = 0;
+  await page.route("**/api/uploads", async (route) => {
+    if (++attempts === 1) {
+      await request.promise;
+      await route.fulfill({ status: 507 });
+    } else await route.continue();
+  });
+  const begin = page.locator("#begin");
+  await begin.click();
+  await expect(page.locator("#stage")).toContainText("照合中");
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await expect(page.locator("#meter")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("#reload")).toBeDisabled();
+  await expect(page.locator("#pick")).toBeDisabled();
+  expect(
+    await page.evaluate(() => document.body.scrollWidth <= innerWidth),
+  ).toBe(true);
+  request.resolve();
+  await expect(page.locator("#stage")).toContainText("容量不足");
+  await expect(page.locator("#results")).toContainText("失敗 1");
+  await expect(page.locator("#total")).toContainText("0 / 55件");
+  await page.locator("#all").uncheck();
+  for (const i of [0, 1])
+    await page.locator("#candidates input").nth(i).check();
+  const finish = Promise.withResolvers<void>();
+  await page.route("**/api/uploads/*/finish", async (route) => {
+    await finish.promise;
+    await route.continue();
+  });
+  await begin.click();
+  await expect(page.locator("#stage")).toContainText("保存を確認中");
+  await expect(page.locator("#total")).toContainText("0 / 2件");
+  finish.resolve();
+  await expect(page.locator("#results")).toHaveText(
+    "新規 1 ・ 保存済み 1 ・ 失敗 0",
+  );
+  await expect(page.locator("#volume")).toHaveText(
+    "処理済み 70 KB / 70 KB 原本の送信確認済み 35 KB",
+  );
+  expect(attempts).toBe(3);
+});
+test("background interruption only restores to the same member, never auto-restarts", async ({
+  page,
+}) => {
+  await setup(page, "wifi");
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/uploads", async (route) => {
+    await gate.promise;
+    await route.abort().catch(() => {});
+  });
+  await page.locator("#files").setInputFiles(jpeg);
+  await page.locator("#begin").click();
+  await expect(page.locator("#stage")).toContainText("照合中");
+  const resume = () =>
+    page.evaluate(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  await resume();
+  gate.resolve();
+  await expect(page.locator("#stage")).toContainText("中断");
+  await expect(page.locator("#begin")).toHaveText("再開");
+  await page.setExtraHTTPHeaders({ "x-scenario": "b" });
+  await resume();
+  await expect(page.locator("#pick")).toBeEnabled();
+  await expect(page.locator("#backup")).toBeHidden();
+  await expect(page.locator("#current")).toBeEmpty();
+});
+
+test("closing the page then reselecting sends only the unfinished suffix", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(60000);
+  const space = { "x-test-space": randomUUID() };
+  await context.setExtraHTTPHeaders(space);
+  const video = readFileSync("tests/fixtures/dune.mp4");
+  const files = [
+    { name: "photo.jpg", mimeType: "image/jpeg", buffer: readFileSync(jpeg) },
+    {
+      name: "movie.mp4",
+      mimeType: "video/mp4",
+      buffer: Buffer.concat([video, Buffer.alloc(block)]),
+    },
+  ];
+  const choose = async (p: Page) => {
+    await p.goto("/");
+    await expect(p.locator("#pick")).toBeEnabled();
+    await p.locator("#files").setInputFiles(files);
+    await p.locator("#begin").click();
+  };
+  const pending = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/uploads/*/1", async (route) => {
+    pending.resolve();
+    await gate.promise;
+    await route.abort().catch(() => {});
+  });
+  await choose(page);
+  await pending.promise;
+  await expect(page.locator("#total")).toContainText("1 / 2件");
+  const next = await context.newPage();
+  await page.close();
+  gate.resolve();
+  const requests: string[] = [];
+  await next.addInitScript(() => {
+    const send = window.fetch;
+    window.fetch = (url, init) => {
+      if (
+        /\/api\/uploads\/[^/]+\/\d+$/.test(String(url)) &&
+        init?.body instanceof Blob
+      )
+        document.body.dataset.originalBytes = String(
+          Number(document.body.dataset.originalBytes ?? 0) + init.body.size,
+        );
+      return send(url, init);
+    };
+  });
+  next.on("request", (r) => {
+    if (r.method() === "GET") return;
+    const path = new URL(r.url()).pathname.split("/").pop() || "";
+    requests.push(path);
+  });
+  await choose(next);
+  await expect(next.locator("#stage")).toContainText("100%", {
+    timeout: 12000,
+  });
+  await expect(next.locator("#results")).toContainText("新規 1 ・ 保存済み 1");
+  expect(requests).toEqual(["uploads", "uploads", "1", "finish"]);
+  const bytes = Number(
+    await next.locator("body").getAttribute("data-original-bytes"),
+  );
+  expect(bytes).toBe(video.length);
+  console.log("reselected original bytes", bytes);
+});
+
+test("duplicate receipts update each page immediately without any PUT", async ({
+  page,
+}) => {
+  await setup(page, "wifi");
+  const gate = Promise.withResolvers<void>();
+  let checks = 0;
+  const writes: string[] = [];
+  await page.route("**/api/uploads**", async (route) => {
+    writes.push(route.request().method());
+    if (++checks === 52) await gate.promise;
+    await route.fulfill({ json: { complete: true, next: 1, id: "saved" } });
+  });
+  const buffer = readFileSync(jpeg);
+  await page.locator("#files").setInputFiles(
+    Array.from({ length: 52 }, (_, i) => ({
+      name: `${i}.jpg`,
+      mimeType: "image/jpeg",
+      buffer,
+    })),
+  );
+  expect(writes).toHaveLength(0);
+  await page.locator("#begin").click();
+  await expect(page.locator("#results")).toContainText("保存済み 51", {
+    timeout: 12000,
+  });
+  await expect(page.locator('[data-saved="existing"]')).toHaveCount(50);
+  await page.locator("#nextPage").click();
+  await expect(page.locator('[data-saved="existing"]')).toHaveText("保存済み");
+  await expect(page.locator("#volume")).toContainText("送信確認済み 0 KB");
+  gate.resolve();
+  await expect(page.locator("#results")).toContainText("保存済み 52");
+  expect(writes).toEqual(Array(52).fill("POST"));
+});
+
+test("Wi-Fi opt-in is per browser and per member", async ({
+  page,
+  browser,
+}) => {
+  await setup(page, "unknown");
+  const pick = async (p: Page) => {
+    await p.goto("/");
+    await expect(p.locator("#pick")).toBeEnabled();
+    await p.locator("#files").setInputFiles(jpeg);
+  };
+  await page.locator("#files").setInputFiles(jpeg);
+  await page.locator("#wifi").check();
+  await page.setExtraHTTPHeaders({ "x-scenario": "b" });
+  await pick(page);
+  await expect(page.locator("#wifi")).not.toBeChecked();
+  await expect(page.locator("#begin")).toBeEnabled();
+  await page.setExtraHTTPHeaders({ "x-scenario": "a" });
+  await pick(page);
+  await expect(page.locator("#wifi")).toBeChecked();
+  await expect(page.locator("#begin")).toBeDisabled();
+  const other = await browser.newPage({ baseURL: page.url() });
+  try {
+    await pick(other);
+    await expect(other.locator("#wifi")).not.toBeChecked();
+  } finally {
+    await other.close();
+  }
+});
+
+test("each send rechecks the connection even before a change event", async ({
+  page,
+}) => {
+  await setup(page, "wifi");
+  await page.locator("#files").setInputFiles(jpeg);
+  await page.locator("#wifi").check();
+  const writes: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET") writes.push(r.method());
+  });
+  await page.route("**/api/uploads", async (route) => {
+    await page.evaluate(() => {
+      Object.assign(
+        (navigator as Navigator & { connection: EventTarget }).connection,
+        { type: "unknown" },
+      );
+    });
+    await route.continue();
+  });
+  await page.locator("#begin").click();
+  await expect(page.locator("#stage")).toContainText("中断");
+  await expect(page.locator("#begin")).toBeDisabled();
+  expect(writes).toEqual(["POST"]);
+});
