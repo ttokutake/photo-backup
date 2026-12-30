@@ -224,3 +224,20 @@ test("standalone manifest and protected icons", async ({ request }) => {
     }
   }
 });
+
+test("review selected items full screen", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "選択", exact: true }).click();
+  await page.getByText("夜明けの山").click();
+  await page.getByText("森の朝").click();
+  await expect(page.locator("output")).toHaveText("2件選択中");
+  await page.getByText("選択分を見る").click();
+  await expect(page.locator("#title")).toHaveText("夜明けの山");
+  await page.getByLabel("次へ").click();
+  await expect(page.locator("#title")).toHaveText("森の朝");
+  await expect(page.getByLabel("次へ")).toBeDisabled();
+  await page.getByText("閉じる").click();
+  await page.getByText("キャンセル").click();
+  await page.getByRole("button", { name: "共有中", exact: true }).click();
+  await expect(page.locator("section button:visible")).toHaveCount(2);
+});

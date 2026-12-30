@@ -17,7 +17,44 @@ let filter = 0;
 let items: Media[] = [];
 let pending: AbortController | undefined;
 
-function show(item: Media) {
+const select = find<HTMLButtonElement>("#select");
+const selection = find("#selection");
+const inspect = find<HTMLButtonElement>("#inspect");
+const chosen = new Set<string>();
+const previous = find<HTMLButtonElement>("#prev");
+const next = find<HTMLButtonElement>("#next");
+let shown: Media[] = [];
+function updateSelection() {
+  find("output").textContent = `${chosen.size}件選択中`;
+  inspect.disabled = !chosen.size;
+  select.textContent = selection.hidden ? "選択" : "キャンセル";
+  for (const button of gallery.querySelectorAll("button")) {
+    if (selection.hidden) button.removeAttribute("aria-pressed");
+    else
+      button.setAttribute(
+        "aria-pressed",
+        String(chosen.has(button.dataset.id ?? "")),
+      );
+  }
+}
+select.onclick = () => {
+  selection.hidden = !selection.hidden;
+  find("nav").hidden = !selection.hidden;
+  chosen.clear();
+  updateSelection();
+};
+inspect.onclick = () =>
+  show(
+    shown.filter((item) => chosen.has(item.id)),
+    0,
+  );
+function show(group: Media[], index: number) {
+  const item = group[index];
+  release();
+  previous.disabled = index === 0;
+  next.disabled = index === group.length - 1;
+  previous.onclick = () => show(group, index - 1);
+  next.onclick = () => show(group, index + 1);
   const path = `/api/media/${item.id}/`;
   find("#title").textContent = item.title;
   const media = document.createElement(item.kind === "video" ? "video" : "img");
@@ -34,7 +71,7 @@ function show(item: Media) {
   media.src = `${path}original`;
   viewer.replaceChildren(media);
   download.href = `${path}download`;
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
 }
 function release() {
   const video = viewer.querySelector("video");
@@ -42,19 +79,23 @@ function release() {
   video?.removeAttribute("src");
   video?.load();
   download.removeAttribute("href");
+  find("#title").textContent = "プレビュー";
+  previous.onclick = null;
+  next.onclick = null;
 }
 dialog.onclose = release;
 
 function render() {
   for (const [i, button] of filters.entries())
     button.setAttribute("aria-pressed", String(i === filter));
-  const selected = items.filter(
+  shown = items.filter(
     (item) =>
       [true, item.kind === "photo", item.kind === "video", item.shared][filter],
   );
-  status.textContent = selected.length ? "" : "表示できる項目がありません";
+  select.disabled = !shown.length;
+  status.textContent = shown.length ? "" : "表示できる項目がありません";
   for (const button of gallery.querySelectorAll("button"))
-    button.hidden = !selected.some((item) => item.id === button.dataset.id);
+    button.hidden = !shown.some((item) => item.id === button.dataset.id);
   for (const section of gallery.querySelectorAll("section"))
     section.hidden = !section.querySelector("button:not([hidden])");
 }
@@ -78,7 +119,12 @@ function populate() {
     for (const item of group ?? []) {
       const button = document.createElement("button");
       button.dataset.id = item.id;
-      button.onclick = () => show(item);
+      button.onclick = () => {
+        if (selection.hidden) return show(shown, shown.indexOf(item));
+        if (chosen.has(item.id)) chosen.delete(item.id);
+        else chosen.add(item.id);
+        updateSelection();
+      };
       const img = new Image();
       img.alt = "";
       img.loading = "lazy";
@@ -106,6 +152,12 @@ function clear() {
   release();
   gallery.replaceChildren();
   items = [];
+  shown = [];
+  chosen.clear();
+  selection.hidden = true;
+  find("nav").hidden = false;
+  select.disabled = true;
+  updateSelection();
   retry.hidden = true;
   filters.forEach((button) => {
     button.disabled = true;

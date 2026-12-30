@@ -8,6 +8,8 @@ body {
   max-width: 900px;
   padding: 0 5vw;
 }
+footer,
+.toolbar,
 header,
 form,
 nav {
@@ -30,7 +32,7 @@ small {
 }
 h1 {
   font-size: clamp(26px, 5vw, 34px);
-  margin: 32px 0 16px;
+  margin: 20px 0;
 }
 button,
 a {
@@ -48,10 +50,10 @@ a {
 section {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
+  gap: 6px;
   margin: 28px 0;
 }
-section[hidden] {
+[hidden] {
   display: none;
 }
 h2 {
@@ -63,7 +65,7 @@ section button {
   text-align: left;
   position: relative;
   overflow: hidden;
-  border-radius: 14px;
+  border-radius: 7px;
   padding: 0;
   background: #fff;
   box-shadow: 0 1px 4px #182a2615;
@@ -86,11 +88,14 @@ video {
   object-fit: contain;
 }
 dialog {
-  width: min(90vw, 760px);
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  background: #0c1416;
   padding: 0;
   border: none;
-  border-radius: 16px;
-  color: inherit;
+  color: white;
 }
 dialog::backdrop {
   background: #0a2025d9;
@@ -121,6 +126,61 @@ header button {
   header small {
     padding: 4px;
   }
+}
+.toolbar,
+footer {
+  justify-content: space-between;
+}
+footer {
+  padding: 0 12px env(safe-area-inset-bottom);
+  gap: 4px;
+}
+footer button {
+  font-size: 30px;
+  width: 44px;
+  padding: 0;
+}
+footer a {
+  margin: 10px 0;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+#viewer {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+}
+#viewer > * {
+  height: 100%;
+  min-height: 0;
+}
+section button[aria-pressed]::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  width: 22px;
+  height: 22px;
+  line-height: 22px;
+  text-align: center;
+  background: #2226;
+  border-radius: 50%;
+  border: 2px solid white;
+}
+section button[aria-pressed="true"]::before {
+  content: "✓";
+  background: #18635a;
+  color: white;
+}
+section button[aria-pressed="true"] img {
+  outline: 4px solid #18635a;
+  outline-offset: -4px;
 }
 button[aria-pressed="true"],
 button:hover,
