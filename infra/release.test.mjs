@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { audit, hash } from "./access.mjs";
+import { hash, audit as inspect } from "./access.mjs";
 import { manifest, publish } from "./release.mjs";
 
 function setup(ctx) {
@@ -33,11 +33,8 @@ function setup(ctx) {
   writeFileSync(join(dir, "wrangler.jsonc"), readFileSync("wrangler.jsonc"));
   const id = () => crypto.randomUUID();
   const t = {
-    worker: "a".repeat(32),
     host: "photo-backup.example.workers.dev",
     app: id(),
-    policy: id(),
-    idp: id(),
     B2_REGION: "us-west-000",
     B2_BUCKET: "example",
     SHARE_EPOCH: id(),
@@ -57,7 +54,7 @@ function setup(ctx) {
   };
   const w = {
     name: "photo-backup",
-    id: t.worker,
+    id: "a".repeat(32),
     subdomain: {
       enabled: true,
       previews_enabled: false,
@@ -68,10 +65,40 @@ function setup(ctx) {
     id: t.app,
     type: "self_hosted",
     aud: hash(id()),
-    destinations: [{ type: "worker", worker_id: t.worker }],
-    allowed_idps: [t.idp],
-    policies: [{ id: t.policy, precedence: 1 }],
+    destinations: [{ type: "worker", worker_id: w.id }],
+    allowed_idps: [id()],
+    policies: [{ id: id(), precedence: 1 }],
   };
+  env.PHOTO_BACKUP_PIN = hash(
+    JSON.stringify([
+      "photo-backup-v1",
+      env.CLOUDFLARE_ACCOUNT_ID,
+      t.host,
+      w.id,
+      t.app,
+      app.aud,
+      app.policies[0].id,
+      app.allowed_idps[0],
+    ]),
+  );
+  const trust = {
+    hostHash: hash("shared-shopping-list.example.workers.dev"),
+    policyTag: hash(
+      JSON.stringify([
+        "access-policy-v1",
+        env.CLOUDFLARE_ACCOUNT_ID,
+        app.policies[0].id,
+      ]),
+    ),
+    googleSelector: hash(
+      JSON.stringify([
+        "basketball-news/access/google-selector/v1",
+        env.CLOUDFLARE_ACCOUNT_ID,
+        app.allowed_idps[0],
+      ]),
+    ),
+  };
+  const audit = (input, fetcher) => inspect(input, fetcher, trust);
   const secrets = ["B2_KEY_ID", "B2_APPLICATION_KEY"].map((name) => ({
     name,
     type: "secret_text",
@@ -105,7 +132,7 @@ function setup(ctx) {
     const { scope, audience, time } = await audit(env, request);
     Object.assign(env, { SCOPE: scope, AUDIENCE: audience, TIME: time });
   }
-  return { t, env, dir, w, app, secrets, request, calls, authorize };
+  return { t, env, dir, w, app, secrets, request, calls, authorize, audit };
 }
 test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
   const { env, app, dir, request, authorize, calls } = setup(ctx);
@@ -134,7 +161,7 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
   assert.equal(calls.length, 12);
 });
 test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
-  const { w, env, app, secrets, request, t } = setup(ctx);
+  const { w, env, app, secrets, request, t, audit } = setup(ctx);
   for (const [obj, key, bad] of [
     [w, "id", "other"],
     [w.subdomain, "previews_enabled", true],
@@ -184,6 +211,8 @@ test("stop before CLI on replay, incomplete settings, missing login or artifact 
   };
   for (const patch of [
     { PHOTO_BACKUP_MODE: "" },
+    { PHOTO_BACKUP_PIN: "" },
+    { PHOTO_BACKUP_PIN: hash("other") },
     { MEMBERS: "[]" },
     { CLOUDFLARE_API_TOKEN: "" },
     { GITHUB_RUN_ID: "999" },
@@ -205,4 +234,46 @@ test("never treat successful CLI exit alone as a release", async (ctx) => {
   await assert.rejects(
     publish(env, () => ({ status: 0, stdout: "" }), request),
   );
+});
+test("only a manual initial audit with publishing off can produce a digest, never a receipt", async (ctx) => {
+  const { env, request, app, calls, w, audit } = setup(ctx);
+  const initial = {
+    ...env,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_ACTOR: "ttokutake",
+    GITHUB_TRIGGERING_ACTOR: "ttokutake",
+    PIN_CANDIDATE: "true",
+    PHOTO_BACKUP_MODE: "",
+    PHOTO_BACKUP_PIN: "",
+  };
+  for (const patch of [
+    { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_ACTOR: "other" },
+    { PHOTO_BACKUP_MODE: "publish" },
+    { PHOTO_BACKUP_PIN: env.PHOTO_BACKUP_PIN },
+    { PIN_CANDIDATE: "false" },
+    { TRUSTED_MAIN: "other" },
+  ])
+    await assert.rejects(audit({ ...initial, ...patch }, request));
+  assert.equal(calls.length, 0);
+  const candidate = await audit(initial, request);
+  assert.deepEqual(candidate, { pin: env.PHOTO_BACKUP_PIN });
+  assert.match(candidate.pin, /^[a-f0-9]{64}$/);
+  assert.equal(calls.length, 6);
+  for (const [obj, key, value] of [
+    [app.policies[0], "id", crypto.randomUUID()],
+    [app, "allowed_idps", [crypto.randomUUID()]],
+    [app, "aud", hash("changed")],
+  ]) {
+    const before = obj[key];
+    obj[key] = value;
+    if (key !== "aud") await assert.rejects(audit(initial, request));
+    await assert.rejects(audit(env, request));
+    obj[key] = before;
+  }
+  w.id = "e".repeat(32);
+  app.destinations[0].worker_id = w.id;
+  await assert.rejects(audit(env, request));
+  app.policies[0].decision = "bypass";
+  await assert.rejects(audit(initial, request));
 });

@@ -13,14 +13,42 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 両方の Environment は main のみ。ポリシー、会員一覧、Zone、Route の権限は不要。Editor は Worker コードを変更できるので監査には使わない。
 
-GitHub の Settings → Secrets and variables → Actions → Variables に以下を登録する。実値はコミットしない。
+### 初回だけ行う操作
 
-- `CLOUDFLARE_ACCOUNT_ID` は小文字16進32桁。
-- `PHOTO_BACKUP_TARGET` は以下のキーを持つ JSON オブジェクト。全値は文字列。会員や鍵を含めない。
-  - `worker` は Worker ID（小文字16進32桁）、`host` は既存の workers.dev ホスト名のみ。Preview URLs は無効。
-  - `app` は Access アプリ ID、`policy` は既存の共通 Allow ポリシー ID、`idp` は Google IdP ID。各値は小文字 UUID。
-  - `B2_BUCKET` と `B2_REGION` は [B2 設計](design.md) の制約に従う。キーの対象と一致させる。
-  - `SHARE_EPOCH` は新規の小文字 UUID を生成し固定する。目録の復元前には書込と閲覧を止め、新しい UUID に変更してから再開する。以前の値を再利用しない。変更すると全共有が失効する。
+1. Repository variable `CLOUDFLARE_ACCOUNT_ID` に共有買い物リストと同じアカウント ID（小文字16進32桁）を登録する。既に一致すれば変更しない。`PHOTO_BACKUP_MODE` と `PHOTO_BACKUP_PIN` は未設定にしておく。
+2. Workers & Pages で photo-backup の workers.dev ホスト名を確認し、Zero Trust → Access controls → Applications でこの Worker が宛先のアプリ ID（UUID、AUD とは別）を確認する。共通 Allow ポリシーと Google のみが紐付いていることを確認する。Preview URLs は無効にする。
+3. 下記の方法で1行の `PHOTO_BACKUP_TARGET` を一度だけ作り、同じ値を cloudflare-read と cloudflare-production の **Environment secret** に登録する。公開ログに実値を出さないため Repository variable や手動実行の入力欄には入れない。登録済みトークンはそのまま使う。
+4. リポジトリ所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
+5. 配信前に下記の `MEMBERS` を登録する。監査に会員一覧の権限は不要。
+
+PowerShell での初回登録例。設定変更の承認後、両環境に対象設定がまだない場合だけ使用する。登録途中で失敗した場合は同じ `$target` で失敗分だけを再試行する。既存の世代を上書きしない。
+
+```powershell
+$repo = 'ttokutake/photo-backup'
+$account = gh variable get CLOUDFLARE_ACCOUNT_ID --repo ttokutake/shared-shopping-list
+if ($LASTEXITCODE -ne 0 -or $account -cnotmatch '^[0-9a-f]{32}$') { throw 'Account ID' }
+$target = [ordered]@{
+  host = (Read-Host 'photo-backup workers.dev hostname only').Trim().ToLowerInvariant()
+  app = ([guid]::Parse((Read-Host 'Access application ID'))).ToString()
+  B2_BUCKET = (Read-Host 'Private B2 bucket name').Trim()
+  B2_REGION = (Read-Host 'B2 region').Trim()
+  SHARE_EPOCH = [guid]::NewGuid().ToString()
+} | ConvertTo-Json -Compress
+gh variable set CLOUDFLARE_ACCOUNT_ID --repo $repo --body $account
+if ($LASTEXITCODE -ne 0) { throw 'Account variable' }
+foreach ($environment in 'cloudflare-read','cloudflare-production') {
+  $target | gh secret set PHOTO_BACKUP_TARGET --repo $repo --env $environment
+  if ($LASTEXITCODE -ne 0) { throw $environment }
+}
+```
+
+`SHARE_EPOCH` は目録の外に固定する小文字 UUID。目録の復元前には書込と閲覧を止め、新しい UUID に両環境を更新してから再開する。以前の値を再利用しない。変更すると全共有が失効する。通常の配信では再生成しない。
+
+### 監査の範囲
+
+`infra/trust.json` は共有買い物リストの main（8004550e0df3）で確認したホスト名、Google IdP とポリシー参照のハッシュ3点。ホスト名はアプリ名部分を同リスト名に置換して共通のアカウントサブドメインを確認する。別アプリの API、一覧、ポリシー本体や会員にはアクセスしない。指定したアプリ詳細に紐付け情報がなければ停止する。
+
+初回も上記を照合し、アカウント、ホスト、Worker ID、アプリ ID、AUD、ポリシー ID、IdP ID の組全体の SHA-256 だけを候補として表示する。監査用の権限で GitHub 設定を書き換えない。固定後は値の不一致、未登録、両環境の設定差異で配信を止める。候補は配信の承認には使えない。
 
 Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には登録しない。監査は名前と型だけを確認する。B2 への疎通や鍵の有効性は判定しない。
 
