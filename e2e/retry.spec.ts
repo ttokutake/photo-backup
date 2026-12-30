@@ -82,11 +82,25 @@ test("permanent errors, login redirects and long waits require manual action", a
 }) => {
   await pick(page);
   let calls = 0;
+  const followed: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/login")
+      followed.push(request.method());
+  });
   const statuses = [401, 403, 404, 409, 422, 507, 501, 302, 429];
   await page.route("**/api/uploads", async (route) => {
     const status = statuses[calls++] ?? 400;
     const headers: Record<string, string> = {};
-    if (status === 302) headers.Location = "/login";
+    // WebKit requires redirects to come from a real HTTP response.
+    if (status === 302) {
+      await route.continue({
+        headers: {
+          ...route.request().headers(),
+          "x-scenario": "login-redirect",
+        },
+      });
+      return;
+    }
     if (status === 429) headers["Retry-After"] = "120";
     await route.fulfill({ status, headers });
   });
@@ -96,6 +110,7 @@ test("permanent errors, login redirects and long waits require manual action", a
     await expect(page.locator("#results")).toContainText("失敗 1");
     expect(calls).toBe(i + 1);
   }
+  expect(followed).toEqual([]);
 });
 test("pause and Wi-Fi loss cancel scheduled retry without automatic restart", async ({
   page,

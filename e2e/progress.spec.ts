@@ -216,19 +216,25 @@ test("closing the page then reselecting sends only the unfinished suffix", async
     await p.locator("#files").setInputFiles(files);
     await p.locator("#begin").click();
   };
-  const pending = Promise.withResolvers<void>();
-  const gate = Promise.withResolvers<void>();
-  await page.route("**/api/uploads/*/1", async (route) => {
-    pending.resolve();
-    await gate.promise;
-    await route.abort().catch(() => {});
+  // Closing a page can release an intercepted request in WebKit. Hold the
+  // second part before it reaches the transport so it is definitely unsaved.
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    window.fetch = (url, init) => {
+      if (/\/api\/uploads\/[^/]+\/1$/.test(String(url))) {
+        document.body.dataset.pendingPart = "1";
+        return new Promise<Response>(() => {});
+      }
+      return send(url, init);
+    };
   });
   await choose(page);
-  await pending.promise;
+  await expect(page.locator("body")).toHaveAttribute("data-pending-part", "1", {
+    timeout: 15000,
+  });
   await expect(page.locator("#total")).toContainText("1 / 2件");
   const next = await context.newPage();
   await page.close();
-  gate.resolve();
   const requests: string[] = [];
   await next.addInitScript(() => {
     const send = window.fetch;

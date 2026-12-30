@@ -77,6 +77,7 @@ export {Household} from "./worker.js"
 export default {async fetch(req,env){
  if(new URL(req.url).hostname!=="127.0.0.1")return new Response(null,{status:403})
  const user=${test ? 'req.headers.get("x-scenario") || "a"' : JSON.stringify(process.env.PHOTO_MEMBER === "b" ? "b" : "a")}
+ if(${test} && user==="login-redirect" && new URL(req.url).pathname==="/api/uploads")return Response.redirect(new URL("/login",req.url).href,302)
  const address=name=>[name,"example.invalid"].join("@")
  const localName=user==="reassigned"?"a":user==="duplicate"?"b":user
  const index=user==="b"?"2":user==="reassigned"?"3":"1"
