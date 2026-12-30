@@ -113,7 +113,13 @@ function setup(ctx) {
       );
     }
     if (opt.headers.Authorization === `Bearer ${env.CLOUDFLARE_API_TOKEN}`)
-      assert.ok(url.endsWith("/workers/workers/photo-backup"));
+      assert.ok(
+        [
+          "/workers/workers/photo-backup",
+          "/workers/workers/photo-backup/versions/latest",
+          "/workers/scripts/photo-backup/deployments?per_page=1",
+        ].some((path) => url.endsWith(path)),
+      );
     else
       assert.equal(
         opt.headers.Authorization,
@@ -159,8 +165,35 @@ function setup(ctx) {
     host,
   };
 }
+function dashboard({ version, deployment }) {
+  version.created_on = "2026-12-29T00:00:00.000Z";
+  deployment.created_on = "2026-12-29T00:00:00.123456Z";
+  version.bindings.push({ name: "ASSETS", type: "assets" });
+  version.assets = { config: {} };
+}
+function deploy({ version, deployment, secrets }) {
+  version.id = crypto.randomUUID();
+  deployment.versions = [{ version_id: version.id, percentage: 100 }];
+  version.created_on = deployment.created_on = "2026-12-31T00:00:00Z";
+  delete version.assets;
+  version.bindings = [
+    ...secrets.slice(0, 2),
+    { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
+    {
+      name: "HOUSEHOLD",
+      type: "durable_object_namespace",
+      class_name: "Household",
+    },
+  ];
+  return {
+    status: 0,
+    stdout: `env.HOUSEHOLD (Household) Durable Object\nCurrent Version ID: ${version.id}\n`,
+  };
+}
 test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
-  const { env, app, dir, request, authorize, calls, publish } = setup(ctx);
+  const state = setup(ctx);
+  dashboard(state);
+  const { env, app, dir, request, authorize, calls, publish } = state;
   await authorize();
   assert.equal(calls.length, 8);
   const expected = env.ACCESS_ALLOWED_EMAILS_JSON;
@@ -183,15 +216,12 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
       assert.equal(config.assets, undefined);
       assert.equal(config.workers_dev, true);
       assert.equal(config.preview_urls, false);
-      return {
-        status: 0,
-        stdout: `env.HOUSEHOLD (Household) Durable Object\nCurrent Version ID: ${crypto.randomUUID()}\n`,
-      };
+      return deploy(state);
     },
     request,
   );
   assert.equal(existsSync(path), false);
-  assert.equal(calls.length, 15);
+  assert.equal(calls.length, 20);
 });
 test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   const { w, env, app, secrets, request, t, audit } = setup(ctx);
@@ -641,5 +671,108 @@ test("diagnose simultaneous binding failures with only fixed codes and no extra 
       return true;
     });
     assert.equal(calls.length, 4);
+  }
+});
+
+test("only the historical placeholder can pass the initial and pinned audits", async (ctx) => {
+  const state = setup(ctx);
+  dashboard(state);
+  const { env, version, deployment, audit, request } = state;
+  const manual = {
+    ...env,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_ACTOR: "ttokutake",
+    GITHUB_TRIGGERING_ACTOR: "ttokutake",
+    PHOTO_BACKUP_MODE: "",
+  };
+  assert.deepEqual(
+    await audit(
+      { ...manual, PIN_CANDIDATE: "true", PHOTO_BACKUP_PIN: "" },
+      request,
+    ),
+    { pin: env.PHOTO_BACKUP_PIN },
+  );
+  assert.deepEqual(await audit(manual, request), {});
+  for (const [obj, key, value] of [
+    [version, "created_on", undefined],
+    [version, "created_on", "2026-12-30T11:41:09Z"],
+    [deployment, "created_on", "2027-01-01T00:00:00Z"],
+    [deployment, "created_on", "invalid"],
+    [version, "migration_tag", "v1"],
+    [version.bindings[2], "name", "other"],
+    [version, "bindings", version.bindings.slice(1)],
+    [
+      version,
+      "bindings",
+      [...version.bindings, { type: "plain_text", name: "AUD" }],
+    ],
+    [deployment.versions[0], "percentage", 50],
+    [env, "PHOTO_BACKUP_PIN", hash("other")],
+  ]) {
+    const old = Object.getOwnPropertyDescriptor(obj, key);
+    obj[key] = value;
+    await assert.rejects(audit(env, request));
+    if (old) Object.defineProperty(obj, key, old);
+    else delete obj[key];
+  }
+  await assert.rejects(
+    audit(env, (url, opt) =>
+      url.endsWith("/api/media") ? new Response() : request(url, opt),
+    ),
+  );
+  await audit(env, request);
+});
+test("reject a different active version between read audit and publish", async (ctx) => {
+  const state = setup(ctx);
+  await state.authorize();
+  deploy(state);
+  let ran = false;
+  await assert.rejects(
+    state.publish(
+      state.env,
+      () => {
+        ran = true;
+      },
+      state.request,
+    ),
+  );
+  assert.equal(ran, false);
+});
+test("post-deploy verifies the receipt, traffic, both B2 secrets, members, DO and absence of assets", async (ctx) => {
+  for (const change of [
+    ({ version }) => version.bindings.push({ type: "assets", name: "ASSETS" }),
+    ({ version }) => {
+      version.assets = {};
+    },
+    ({ version }) => version.bindings.shift(),
+    ({ version }) => version.bindings.splice(1, 1),
+    ({ version }) => version.bindings.splice(2, 1),
+    ({ version }) => version.bindings.pop(),
+    ({ deployment }) => {
+      deployment.versions[0].percentage = 50;
+    },
+    ({ version, deployment }) => {
+      deployment.versions[0].version_id = version.id = crypto.randomUUID();
+    },
+    ({ w }) => {
+      w.id = "e".repeat(32);
+    },
+  ]) {
+    const state = setup(ctx);
+    await state.authorize();
+    let ran = false;
+    await assert.rejects(
+      state.publish(
+        state.env,
+        () => {
+          ran = true;
+          const result = deploy(state);
+          change(state);
+          return result;
+        },
+        state.request,
+      ),
+    );
+    assert.ok(ran);
   }
 });

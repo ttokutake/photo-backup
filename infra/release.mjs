@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
 import { allowedEmails } from "../server/config.ts";
 import {
+  activeVersion,
   check,
   hash,
   login,
@@ -79,16 +80,17 @@ export async function publish(
       token(env.CLOUDFLARE_API_TOKEN) &&
       manifest(dir, true) === env.MANIFEST,
   );
-  const worker = await workerMetadata(
-    reader(env, env.CLOUDFLARE_API_TOKEN, request),
-    t,
-    trust,
+  const get = reader(env, env.CLOUDFLARE_API_TOKEN, request);
+  const worker = await workerMetadata(get, t, trust);
+  const active = await activeVersion(get);
+  check(
+    scope(env, env.AUDIENCE, env.TIME, { ...worker, active }) === env.SCOPE,
   );
-  check(scope(env, env.AUDIENCE, env.TIME, worker) === env.SCOPE);
   await login(worker.host, request);
   const age = Date.now() - Number(env.TIME);
   check(age >= 0 && age < 300000);
   const home = mkdtempSync(join(env.RUNNER_TEMP, "private-"));
+  let receipt;
   try {
     const path = join(home, "bindings.json");
     writeFileSync(
@@ -141,18 +143,26 @@ export async function publish(
         },
       },
     );
+    const ids = [
+      ...result.stdout.matchAll(
+        /^Current Version ID: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[ \t]*$/gm,
+      ),
+    ];
+    receipt = ids[0]?.[1];
     check(
       !result.error &&
         result.status === 0 &&
-        /^Current Version ID: [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}[ \t]*$/m.test(
-          result.stdout,
-        ) &&
+        ids.length === 1 &&
+        receipt &&
+        receipt !== active &&
         /^env\.HOUSEHOLD \(Household\)\s+Durable Object/m.test(result.stdout) &&
         !/^env\.ASSETS\b/m.test(result.stdout),
     );
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+  check(equal(await workerMetadata(get, t, trust), worker));
+  await activeVersion(get, {}, receipt);
   await login(worker.host, request);
 }
 if (import.meta.main) {
