@@ -75,13 +75,7 @@ jobs:
 
   audit:
     needs: verify
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && github.run_attempt == '1' &&
-      github.repository == 'ttokutake/photo-backup' &&
-      github.repository_id == '1517742452' &&
-      (vars.PHOTO_BACKUP_MODE == 'publish' ||
-       (vars.PHOTO_BACKUP_MODE == '' && github.event.before == 'a0f7e3060798212d69d8b2548aa07bb8dbe5f1bf'))
+    if: *production
     permissions: &read
       actions: read
       checks: read
@@ -122,13 +116,7 @@ jobs:
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
           PHOTO_BACKUP_SQLITE_PIN: ${{ vars.PHOTO_BACKUP_SQLITE_PIN }}
           CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
-        run: |
-          if [[ -z "$PHOTO_BACKUP_MODE" ]]; then
-            test -n "$PHOTO_BACKUP_TARGET" && test -n "$CLOUDFLARE_READ_TOKEN" || exit 1
-            echo "Read environment inputs present. No release authorized."
-            exit 0
-          fi
-          node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.mjs
+        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.mjs
 
   publish:
     needs: [verify, audit]
