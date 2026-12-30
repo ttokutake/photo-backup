@@ -18,10 +18,6 @@ const catalog = JSON.parse(readFileSync(".seed/catalog.json", "utf8"));
 const files = new Set(
   readdirSync(".seed").filter((name) => /\.(mp4|jpg)$/.test(name)),
 );
-const assets = new Set([
-  ...readdirSync("dist/assets").map((name) => `/assets/${name}`),
-  ...readdirSync("public").map((name) => `/${name}`),
-]);
 const test = process.env.PHOTO_E2E === "1";
 mkdirSync(".wrangler", { recursive: true });
 const directory = test ? mkdtempSync(".wrangler/test-") : ".wrangler/s3";
@@ -75,41 +71,25 @@ async function object(request) {
     headers,
   });
 }
-function asset(request) {
-  const path = new URL(request.url).pathname;
-  if (path !== "/" && !assets.has(path))
-    return new Response(null, { status: 404 });
-  const type = path.endsWith(".png")
-    ? "image/png"
-    : path.endsWith(".webmanifest")
-      ? "application/manifest+json"
-      : path === "/"
-        ? "text/html"
-        : path.endsWith(".css")
-          ? "text/css"
-          : "text/javascript";
-  return new Response(
-    readFileSync(path === "/" ? "dist/index.html" : `dist${path}`),
-    {
-      headers: {
-        "Content-Type": type === "image/png" ? type : `${type}; charset=utf-8`,
-      },
-    },
-  );
-}
 // Only the loopback harness supplies identities and the synthetic catalog.
 const entry = `import worker from "./worker.js"
 export {Household} from "./worker.js"
 export default {async fetch(req,env){
  if(new URL(req.url).hostname!=="127.0.0.1")return new Response(null,{status:403})
  const user=${test ? 'req.headers.get("x-scenario") || "a"' : JSON.stringify(process.env.PHOTO_MEMBER === "b" ? "b" : "a")}
- const access={aud:user==="expired"?"old":"dev",async getIdentity(){return {user_uuid:user==="anonymous"?undefined:user}}}
+ const address=name=>[name,"example.invalid"].join("@")
+ const localName=user==="reassigned"?"a":user==="duplicate"?"b":user
+ const index=user==="b"?"2":user==="reassigned"?"3":"1"
+ const access={aud:user==="expired"?"old":"dev",async getIdentity(){return {email:user==="anonymous"?undefined:address(localName),user_uuid:index.repeat(8)+"-0000-4000-8000-"+index.repeat(12)}}}
+ const emails=["a","b"].map(address)
+ if(${test ? 'req.headers.has("x-reverse")' : "false"})emails.reverse()
  const space=${test ? 'req.headers.get("x-test-space") || "gallery"' : '"local"'}
- const HOUSEHOLD={getByName(name){return env.HOUSEHOLD.getByName(space==="local"?name:space)}}
+ const HOUSEHOLD={getByName(name){return env.HOUSEHOLD.getByName(space==="local"?JSON.stringify(["a","b"]):JSON.stringify([space,name]))}}
  let reads=0
  const OBJECTS={fetch(...args){reads++;return env.OBJECTS.fetch(...args)}}
  const SHARE_EPOCH=${test ? 'req.headers.get("x-test-epoch") ?? "initial"' : '"initial"'}
- const result=await worker.fetch(req,{...env,SHARE_EPOCH,OBJECTS,AUD:"dev",MEMBERS:["a","b"],HOUSEHOLD},{access})
+ const result=await worker.fetch(req,{...env,SHARE_EPOCH,OBJECTS,AUD:"dev",ACCESS_ALLOWED_EMAILS_JSON:JSON.stringify(emails),HOUSEHOLD},{access})
+ if(${test} && result.headers.has("ETag"))await env.SHELL_LOG.fetch("https://local.invalid/",{method:"POST",body:result.status===304?"304":String((await result.clone().arrayBuffer()).byteLength)})
  result.headers.set("X-Mock-Reads",String(reads))
  return result
 }}`;
@@ -149,7 +129,13 @@ const runtime = new Miniflare({
             exportName: "Household",
           },
           SEED: { type: "text", value: JSON.stringify(catalog) },
-          ASSETS: { type: "fetcher", handler: asset },
+          SHELL_LOG: {
+            type: "fetcher",
+            handler: async (req) => {
+              appendFileSync(".seed/shell", `${await req.text()}\n`);
+              return new Response(null);
+            },
+          },
           OBJECTS: { type: "fetcher", handler: object },
         },
       },

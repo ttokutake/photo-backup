@@ -63,7 +63,6 @@ jobs:
           name: worker-${{ github.sha }}
           path: |
             bundle/worker.js
-            dist/
             wrangler.jsonc
           if-no-files-found: error
           retention-days: 1
@@ -129,5 +128,5 @@ jobs:
           PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
-          MEMBERS: ${{ secrets.MEMBERS }}
+          ACCESS_ALLOWED_EMAILS_JSON: ${{ secrets.ACCESS_ALLOWED_EMAILS_JSON }}
         run: node infra/release.mjs publish

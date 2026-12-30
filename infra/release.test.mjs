@@ -11,30 +11,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hash, audit as inspect } from "./access.mjs";
-import { manifest, publish } from "./release.mjs";
+import { manifest, publish as release } from "./release.mjs";
 
 function setup(ctx) {
   const temp = mkdtempSync(join(tmpdir(), "release-"));
   ctx.after(() => rmSync(temp, { recursive: true, force: true }));
   const dir = join(temp, "release");
-  for (const path of ["bundle", "dist/assets"])
-    mkdirSync(join(dir, path), { recursive: true });
-  for (const path of [
-    "bundle/worker.js",
-    "dist/assets/index-a.js",
-    "dist/assets/index-b.css",
-    "dist/icon-180.png",
-    "dist/icon-192.png",
-    "dist/icon-512.png",
-    "dist/index.html",
-    "dist/manifest.webmanifest",
-  ])
-    writeFileSync(join(dir, path), path);
+  mkdirSync(join(dir, "bundle"), { recursive: true });
+  writeFileSync(join(dir, "bundle/worker.js"), "synthetic");
   writeFileSync(join(dir, "wrangler.jsonc"), readFileSync("wrangler.jsonc"));
   const id = () => crypto.randomUUID();
+  const host = "photo-backup.example.workers.dev";
   const t = {
-    host: "photo-backup.example.workers.dev",
-    app: id(),
     B2_REGION: "us-west-000",
     B2_BUCKET: "example",
     SHARE_EPOCH: id(),
@@ -48,7 +36,9 @@ function setup(ctx) {
     PHOTO_BACKUP_TARGET: JSON.stringify(t),
     CLOUDFLARE_READ_TOKEN: id(),
     CLOUDFLARE_API_TOKEN: id(),
-    MEMBERS: JSON.stringify([id(), id()]),
+    ACCESS_ALLOWED_EMAILS_JSON: JSON.stringify(
+      ["a", "b"].map((part) => [part, "example.invalid"].join("@")),
+    ),
     RUNNER_TEMP: temp,
     MANIFEST: manifest(dir, true),
   };
@@ -58,12 +48,15 @@ function setup(ctx) {
     subdomain: {
       enabled: true,
       previews_enabled: false,
-      url: `https://${t.host}`,
+      url: `https://${host}`,
     },
   };
   const app = {
-    id: t.app,
+    id: id(),
+    name: "Synthetic photos",
     type: "self_hosted",
+    session_duration: "168h",
+    auto_redirect_to_identity: true,
     aud: hash(id()),
     destinations: [{ type: "worker", worker_id: w.id }],
     allowed_idps: [id()],
@@ -73,9 +66,9 @@ function setup(ctx) {
     JSON.stringify([
       "photo-backup-v1",
       env.CLOUDFLARE_ACCOUNT_ID,
-      t.host,
+      host,
       w.id,
-      t.app,
+      app.id,
       app.aud,
       app.policies[0].id,
       app.allowed_idps[0],
@@ -115,55 +108,90 @@ function setup(ctx) {
         302,
       );
     }
-    assert.equal(
-      opt.headers.Authorization,
-      `Bearer ${env.CLOUDFLARE_READ_TOKEN}`,
-    );
+    if (opt.headers.Authorization === `Bearer ${env.CLOUDFLARE_API_TOKEN}`)
+      assert.ok(url.endsWith("/workers/workers/photo-backup"));
+    else
+      assert.equal(
+        opt.headers.Authorization,
+        `Bearer ${env.CLOUDFLARE_READ_TOKEN}`,
+      );
     const prefix = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/`;
     const result = new Map([
       ["workers/workers/photo-backup", w],
-      [`access/apps/${t.app}`, app],
+      ["access/apps?page=1&per_page=50", [app]],
+      [`access/apps/${app.id}`, app],
       ["workers/scripts/photo-backup/secrets", secrets],
     ]).get(url.slice(prefix.length));
     assert.ok(url.startsWith(prefix) && result);
-    return Response.json({ success: true, result });
+    return Response.json({
+      success: true,
+      result,
+      result_info: { total_count: 1 },
+    });
   };
   async function authorize() {
     const { scope, audience, time } = await audit(env, request);
     Object.assign(env, { SCOPE: scope, AUDIENCE: audience, TIME: time });
   }
-  return { t, env, dir, w, app, secrets, request, calls, authorize, audit };
+  const publish = (e, cli, fetcher) => release(e, cli, fetcher, trust);
+  return {
+    t,
+    env,
+    dir,
+    w,
+    app,
+    secrets,
+    request,
+    calls,
+    authorize,
+    audit,
+    publish,
+    host,
+  };
 }
 test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
-  const { env, app, dir, request, authorize, calls } = setup(ctx);
+  const { env, app, dir, request, authorize, calls, publish } = setup(ctx);
   await authorize();
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
+  const expected = env.ACCESS_ALLOWED_EMAILS_JSON;
+  env.ACCESS_ALLOWED_EMAILS_JSON = JSON.stringify(
+    JSON.parse(expected).reverse(),
+  ).toUpperCase();
   let path;
   await publish(
     env,
     (_, args, opts) => {
       path = args[args.indexOf("--secrets-file") + 1];
-      assert.equal(JSON.parse(readFileSync(path)).MEMBERS, env.MEMBERS);
+      assert.equal(
+        JSON.parse(readFileSync(path)).ACCESS_ALLOWED_EMAILS_JSON,
+        expected,
+      );
       assert.equal(opts.env.CLOUDFLARE_READ_TOKEN, undefined);
-      assert.equal(opts.env.MEMBERS, undefined);
+      assert.equal(opts.env.ACCESS_ALLOWED_EMAILS_JSON, undefined);
       const config = JSON.parse(readFileSync(join(dir, "wrangler.jsonc")));
       assert.equal(config.vars.AUD, `sha256:${hash(app.aud)}`);
+      assert.equal(config.assets, undefined);
       assert.equal(config.workers_dev, true);
       assert.equal(config.preview_urls, false);
       return {
         status: 0,
-        stdout: `env.HOUSEHOLD (Household) Durable Object\nenv.ASSETS Assets\nCurrent Version ID: ${crypto.randomUUID()}\n`,
+        stdout: `env.HOUSEHOLD (Household) Durable Object\nCurrent Version ID: ${crypto.randomUUID()}\n`,
       };
     },
     request,
   );
   assert.equal(existsSync(path), false);
-  assert.equal(calls.length, 12);
+  assert.equal(calls.length, 14);
 });
 test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   const { w, env, app, secrets, request, t, audit } = setup(ctx);
   for (const [obj, key, bad] of [
     [w, "id", "other"],
+    [w.subdomain, "url", "https://photo-backup.other.workers.dev"],
+    [w.subdomain, "url", "https://photo-backup.example.workers.dev/path"],
+    [app, "session_duration", "24h"],
+    [app, "session_duration", "169h"],
+    [app, "auto_redirect_to_identity", false],
     [w.subdomain, "previews_enabled", true],
     [app, "destinations", []],
     [app, "allowed_idps", []],
@@ -203,7 +231,7 @@ test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   }
 });
 test("stop before CLI on replay, incomplete settings, missing login or artifact mutation", async (ctx) => {
-  const { authorize, env, t, dir, request } = setup(ctx);
+  const { authorize, env, t, dir, request, publish } = setup(ctx);
   await authorize();
   let invoked = false;
   const execute = () => {
@@ -213,7 +241,7 @@ test("stop before CLI on replay, incomplete settings, missing login or artifact 
     { PHOTO_BACKUP_MODE: "" },
     { PHOTO_BACKUP_PIN: "" },
     { PHOTO_BACKUP_PIN: hash("other") },
-    { MEMBERS: "[]" },
+    { ACCESS_ALLOWED_EMAILS_JSON: "[]" },
     { CLOUDFLARE_API_TOKEN: "" },
     { GITHUB_RUN_ID: "999" },
     { AUDIENCE: hash("other") },
@@ -224,12 +252,12 @@ test("stop before CLI on replay, incomplete settings, missing login or artifact 
   await assert.rejects(publish(env, execute, () => new Response()));
   writeFileSync(join(dir, "bundle/worker.js"), "altered");
   await assert.rejects(publish(env, execute, request));
-  writeFileSync(join(dir, "dist/.hidden"), "extra");
-  assert.throws(() => manifest(dir));
+  mkdirSync(join(dir, "dist"));
+  assert.throws(() => manifest(dir, true));
   assert.equal(invoked, false);
 });
 test("never treat successful CLI exit alone as a release", async (ctx) => {
-  const { authorize, env, request } = setup(ctx);
+  const { authorize, env, request, publish } = setup(ctx);
   await authorize();
   await assert.rejects(
     publish(env, () => ({ status: 0, stdout: "" }), request),
@@ -259,7 +287,7 @@ test("only a manual initial audit with publishing off can produce a digest, neve
   const candidate = await audit(initial, request);
   assert.deepEqual(candidate, { pin: env.PHOTO_BACKUP_PIN });
   assert.match(candidate.pin, /^[a-f0-9]{64}$/);
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
   for (const [obj, key, value] of [
     [app.policies[0], "id", crypto.randomUUID()],
     [app, "allowed_idps", [crypto.randomUUID()]],
@@ -276,4 +304,160 @@ test("only a manual initial audit with publishing off can produce a digest, neve
   await assert.rejects(audit(env, request));
   app.policies[0].decision = "bypass";
   await assert.rejects(audit(initial, request));
+});
+test("only a single visible application can lead to a detail request", async (ctx) => {
+  const { audit, env, request, calls, app, t } = setup(ctx);
+  const first = "access/apps?page=1&per_page=50",
+    second = "access/apps?page=2&per_page=50";
+  const page = (rows, info) =>
+    Response.json({ success: true, result: rows, result_info: info });
+  const run = (rows, info, next = []) =>
+    audit(env, (url, opt) =>
+      url.endsWith(first)
+        ? page(rows, info)
+        : url.endsWith(second)
+          ? page(next)
+          : request(url, opt),
+    );
+  for (const [rows, info, next] of [
+    [[], { total_count: 0 }],
+    [[app, app]],
+    [[app], { total_count: 2 }],
+    [[app], { total_pages: 2 }],
+    [[app], { page: 2 }],
+    [[app], { count: 0 }],
+    [[app], undefined, [app]],
+    [[{ ...app, id: "../path" }]],
+    [
+      [
+        {
+          ...app,
+          destinations: [{ ...app.destinations[0], uri: "other.invalid" }],
+        },
+      ],
+    ],
+    [
+      [
+        {
+          ...app,
+          destinations: [{ type: "worker", worker_id: "b".repeat(32) }],
+        },
+      ],
+    ],
+  ])
+    await assert.rejects(run(rows, info, next));
+  await assert.rejects(
+    audit(env, (url, opt) =>
+      url.endsWith(first)
+        ? new Response(null, { status: 403 })
+        : request(url, opt),
+    ),
+  );
+  await assert.rejects(
+    audit(
+      {
+        ...env,
+        PHOTO_BACKUP_TARGET: JSON.stringify({ ...t, app: crypto.randomUUID() }),
+      },
+      request,
+    ),
+  );
+  assert.ok(calls.every((url) => !url.includes("/access/apps/")));
+  await run([{ ...app, aud: undefined }]);
+  await run([app], {
+    total_count: 1,
+    total_pages: 1,
+    page: 1,
+    per_page: 50,
+    count: 1,
+  });
+  await audit(
+    { ...env, PHOTO_BACKUP_TARGET: JSON.stringify({ ...t, app: app.id }) },
+    request,
+  );
+  for (const patch of [
+    { name: "changed" },
+    { aud: hash("other") },
+    { id: crypto.randomUUID() },
+    { policies: [{ id: crypto.randomUUID(), precedence: 1 }] },
+    { allowed_idps: [crypto.randomUUID()] },
+  ])
+    await assert.rejects(run([{ ...app, ...patch }], { total_count: 1 }));
+  app.id = crypto.randomUUID();
+  await assert.rejects(audit(env, request));
+});
+test("daily audit is read-only, requires enabled production and uses verified Worker metadata", async (ctx) => {
+  const { env, audit, t, host, app, request, calls } = setup(ctx);
+  const daily = { ...env, GITHUB_EVENT_NAME: "schedule" };
+  for (const patch of [
+    { PHOTO_BACKUP_MODE: "" },
+    { PHOTO_BACKUP_PIN: "" },
+    { PIN_CANDIDATE: "true" },
+    { PHOTO_BACKUP_TARGET: "" },
+    { CLOUDFLARE_READ_TOKEN: "" },
+  ])
+    await assert.rejects(audit({ ...daily, ...patch }, request));
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await audit(daily, request), {});
+  assert.deepEqual(
+    await audit(
+      {
+        ...daily,
+        PHOTO_BACKUP_TARGET: JSON.stringify({ ...t, host, app: app.id }),
+      },
+      request,
+    ),
+    {},
+  );
+  await assert.rejects(
+    audit(
+      {
+        ...daily,
+        PHOTO_BACKUP_TARGET: JSON.stringify({
+          ...t,
+          host: "photo-backup.other.workers.dev",
+        }),
+      },
+      request,
+    ),
+  );
+  app.session_duration = "168h0m0s";
+  assert.deepEqual(await audit(daily, request), {});
+  await assert.rejects(
+    audit(daily, (url, opt) =>
+      url.endsWith(`/access/apps/${app.id}`)
+        ? Response.json({
+            success: true,
+            result: { ...app, session_duration: "168h" },
+          })
+        : request(url, opt),
+    ),
+  );
+});
+test("release rejects Static Assets and Worker replacement", async (ctx) => {
+  const { env, request, publish, dir, authorize, w } = setup(ctx);
+  await authorize();
+  const path = join(dir, "wrangler.jsonc");
+  const config = JSON.parse(readFileSync(path));
+  writeFileSync(
+    path,
+    JSON.stringify({
+      ...config,
+      assets: { directory: "./dist", run_worker_first: true },
+    }),
+  );
+  assert.throws(() => manifest(dir, true));
+  writeFileSync(path, readFileSync("wrangler.jsonc"));
+  w.id = "e".repeat(32);
+  let invoked = false;
+  await assert.rejects(
+    publish(
+      env,
+      () => {
+        invoked = true;
+      },
+      request,
+    ),
+  );
+  assert.equal(invoked, false);
 });

@@ -9,8 +9,17 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { members } from "../server/config.ts";
-import { check, hash, login, scope, target, token } from "./access.mjs";
+import { allowedEmails } from "../server/config.ts";
+import {
+  check,
+  hash,
+  login,
+  reader,
+  scope,
+  target,
+  token,
+  workerMetadata,
+} from "./access.mjs";
 
 function config(dir) {
   const c = JSON.parse(readFileSync(join(dir, "wrangler.jsonc"), "utf8"));
@@ -22,11 +31,6 @@ function config(dir) {
         compatibility_date: c.compatibility_date,
         workers_dev: false,
         preview_urls: false,
-        assets: {
-          directory: "./dist",
-          binding: "ASSETS",
-          run_worker_first: true,
-        },
         durable_objects: {
           bindings: [{ name: "HOUSEHOLD", class_name: "Household" }],
         },
@@ -43,38 +47,11 @@ export function manifest(dir, isolated = false) {
   };
   if (isolated) {
     check(
-      equal(list("."), ["bundle", "dist", "wrangler.jsonc"]) &&
+      equal(list("."), ["bundle", "wrangler.jsonc"]) &&
         equal(list("bundle"), ["worker.js"]),
     );
   }
-  check(
-    equal(list("dist"), [
-      "assets",
-      "icon-180.png",
-      "icon-192.png",
-      "icon-512.png",
-      "index.html",
-      "manifest.webmanifest",
-    ]),
-  );
-  const assets = list("dist/assets");
-  check(
-    assets.length === 2 &&
-      ["js", "css"].every((ext) =>
-        assets.some(
-          (name) =>
-            /^index-[\w-]+\.(css|js)$/.test(name) && name.endsWith(`.${ext}`),
-        ),
-      ),
-  );
-  const files = [
-    "bundle/worker.js",
-    "wrangler.jsonc",
-    ...list("dist")
-      .filter((n) => n !== "assets")
-      .map((n) => `dist/${n}`),
-    ...assets.map((n) => `dist/assets/${n}`),
-  ];
+  const files = ["bundle/worker.js", "wrangler.jsonc"];
   const digest = hash(
     JSON.stringify(
       files.map((name) => {
@@ -87,27 +64,41 @@ export function manifest(dir, isolated = false) {
   config(dir);
   return digest;
 }
-export async function publish(env, execute = spawnSync, request = fetch) {
+export async function publish(
+  env,
+  execute = spawnSync,
+  request = fetch,
+  trust,
+) {
   const t = target(env);
   const dir = join(env.RUNNER_TEMP, "release");
-  const ids = members(env.MEMBERS);
+  const emails = allowedEmails(env.ACCESS_ALLOWED_EMAILS_JSON);
   check(
     env.PHOTO_BACKUP_MODE === "publish" &&
-      ids &&
+      emails &&
       token(env.CLOUDFLARE_API_TOKEN) &&
-      scope(env, env.AUDIENCE, env.TIME) === env.SCOPE &&
       manifest(dir, true) === env.MANIFEST,
   );
-  await login(t.host, request);
+  const worker = await workerMetadata(
+    reader(env, env.CLOUDFLARE_API_TOKEN, request),
+    t,
+    trust,
+  );
+  check(scope(env, env.AUDIENCE, env.TIME, worker) === env.SCOPE);
+  await login(worker.host, request);
   const age = Date.now() - Number(env.TIME);
   check(age >= 0 && age < 300000);
   const home = mkdtempSync(join(env.RUNNER_TEMP, "private-"));
   try {
     const path = join(home, "bindings.json");
-    writeFileSync(path, JSON.stringify({ MEMBERS: JSON.stringify(ids) }), {
-      flag: "wx",
-      mode: 0o600,
-    });
+    writeFileSync(
+      path,
+      JSON.stringify({ ACCESS_ALLOWED_EMAILS_JSON: JSON.stringify(emails) }),
+      {
+        flag: "wx",
+        mode: 0o600,
+      },
+    );
     const { B2_BUCKET, B2_REGION, SHARE_EPOCH } = t;
     const settings = {
       ...config(dir),
@@ -157,12 +148,12 @@ export async function publish(env, execute = spawnSync, request = fetch) {
           result.stdout,
         ) &&
         /^env\.HOUSEHOLD \(Household\)\s+Durable Object/m.test(result.stdout) &&
-        /^env\.ASSETS\s+Assets/m.test(result.stdout),
+        !/^env\.ASSETS\b/m.test(result.stdout),
     );
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-  await login(t.host, request);
+  await login(worker.host, request);
 }
 if (import.meta.main) {
   if (process.argv[2] === "manifest") console.log(manifest("."));

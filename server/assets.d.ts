@@ -1,0 +1,6 @@
+declare module "*/assets" {
+  export const assets: Map<
+    string,
+    { type: string; body: string; etag: string }
+  >;
+}

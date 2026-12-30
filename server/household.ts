@@ -73,6 +73,16 @@ export class Household extends DurableObject<Bindings> {
     const path = url.pathname;
     const owner = req.headers.get("X-Owner");
     if (owner !== "a" && owner !== "b") return empty(403);
+    // Pin each verified account on first use, before any asynchronous work.
+    const subject = req.headers.get("X-Subject");
+    if (!subject || !/^[a-f0-9]{64}$/.test(subject)) return empty(403);
+    const kv = this.ctx.storage.kv;
+    const known = kv.get(`identity:${owner}`);
+    if (known === undefined) {
+      if (kv.get(owner === "a" ? "identity:b" : "identity:a") === subject)
+        return empty(403);
+      kv.put(`identity:${owner}`, subject);
+    } else if (known !== subject) return empty(403);
     // A restored catalog must not reuse old grants. The generation lives outside SQLite.
     const epoch = req.headers.get("X-Share-Epoch");
     // Forget stale grants even if a prior environment value is accidentally reused.

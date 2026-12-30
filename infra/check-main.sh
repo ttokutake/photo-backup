@@ -5,7 +5,7 @@ test "$GITHUB_REPOSITORY" = ttokutake/photo-backup
 test "$GITHUB_REPOSITORY_ID" = 1517742452
 case "$GITHUB_EVENT_NAME" in
   push) workflow=ci ;;
-  workflow_dispatch) workflow=access-audit ;;
+  workflow_dispatch|schedule) workflow=access-audit ;;
   *) exit 1 ;;
 esac
 test "$GITHUB_REF" = refs/heads/main
