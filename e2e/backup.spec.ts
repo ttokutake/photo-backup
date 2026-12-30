@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { block } from "../shared/backup";
 
@@ -119,6 +119,9 @@ test("a paused video resumes at the first missing part after reselection", async
   });
   const { id } = await (await finish).json();
   expect(parts).toEqual([0, 1, 1]);
+  expect(
+    readFileSync(`.seed/${id}.mp4.trace`, "utf8").trim().split("\n"),
+  ).toEqual(["create", "PUT", "PUT", "complete", "HEAD"]);
   const saved = await request.get(`/api/media/${id}/download`, { headers });
   expect((await saved.body()).equals(data)).toBe(true);
   const range = await request.get(`/api/media/${id}/original`, {
@@ -234,6 +237,17 @@ test("restoring old grants requires a fresh owner decision", async ({
         (await request.get(`${path}/original`, { headers: restored })).status(),
       ).toBe(200);
   }
+  // A stale deployment must not revive a cleared grant.
+  expect((await request.get(`${path}/original`, { headers })).status()).toBe(
+    404,
+  );
+  expect(
+    (
+      await request.get(`${path}/original`, {
+        headers: { ...headers, "x-test-epoch": "after-restore" },
+      })
+    ).status(),
+  ).toBe(404);
 });
 
 test("pagination and same-name originals preserve every authorized entry", async ({
@@ -285,4 +299,137 @@ test("pagination and same-name originals preserve every authorized entry", async
     headers: { ...headers, "x-scenario": "b" },
   });
   expect(await other.json()).toHaveLength(3);
+});
+
+test("signed retries, ambiguous completion and abort preserve private originals", async ({
+  request,
+  baseURL,
+}) => {
+  const headers = {
+    "x-test-space": randomUUID(),
+    "X-Photo-Member": "a",
+    Origin: String(baseURL),
+  };
+  const first = Buffer.alloc(block);
+  video.copy(first);
+  const last = Buffer.from([1, 2, 3]);
+  const data = {
+    title: "demo.mp4",
+    type: "video/mp4",
+    bytes: first.length + last.length,
+    hashes: [digest(first), digest(last)],
+  };
+  const start = async () =>
+    (await request.post("/api/uploads", { headers, data })).json();
+  let { id } = await start();
+  const fault = (mode: string) => writeFileSync(`.seed/${id}.mp4.fault`, mode);
+  const trace = () =>
+    readFileSync(`.seed/${id}.mp4.trace`, "utf8").trim().split("\n");
+  const abort = (member = "a") =>
+    request.delete(`/api/uploads/${id}/abort`, {
+      headers: { ...headers, "x-scenario": member, "X-Photo-Member": member },
+    });
+  const put = (action: string, bytes: Buffer = Buffer.alloc(0)) =>
+    request.put(`/api/uploads/${id}/${action}`, { headers, data: bytes });
+  expect((await put("0", first)).status()).toBe(200);
+  expect((await abort("b")).status()).toBe(404);
+  fault("lost-DELETE");
+  expect((await abort()).status()).toBe(502);
+  fault("");
+  expect((await abort()).status()).toBe(204);
+  expect(trace()).toEqual(["create", "PUT", "DELETE", "DELETE", "HEAD"]);
+  const retry = await start();
+  expect(retry.id).not.toBe(id);
+  id = retry.id;
+  fault("lost-PUT");
+  expect((await put("0", first)).status()).toBe(502);
+  expect((await start()).next).toBe(0);
+  fault("");
+  expect((await put("0", first)).status()).toBe(200);
+  expect((await put("1", last)).status()).toBe(200);
+  fault("reject");
+  expect((await put("finish")).status()).toBe(502);
+  expect((await abort()).status()).toBe(409);
+  fault("lost-complete");
+  expect((await put("finish")).status()).toBe(200);
+  expect(trace()).toEqual([
+    "create",
+    "PUT",
+    "list",
+    "PUT",
+    "list",
+    "PUT",
+    "PUT",
+    "complete",
+    "HEAD",
+    "HEAD",
+    "complete",
+    "HEAD",
+  ]);
+  expect((await abort()).status()).toBe(409);
+  const restored = await request.get(`/api/media/${id}/download`, { headers });
+  expect((await restored.body()).equals(Buffer.concat([first, last]))).toBe(
+    true,
+  );
+  expect(restored.headers()["x-amz-meta-identity"]).toBeUndefined();
+});
+
+test("single PUT with lost reply requires exact HEAD before publishing", async ({
+  request,
+  baseURL,
+}) => {
+  const headers = {
+    "x-test-space": randomUUID(),
+    "X-Photo-Member": "a",
+    Origin: String(baseURL),
+  };
+  const { id } = await (
+    await request.post("/api/uploads", {
+      headers,
+      data: {
+        title: "night.jpg",
+        type: "image/jpeg",
+        bytes: jpeg.length,
+        hashes: [digest(jpeg)],
+      },
+    })
+  ).json();
+  for (const mode of ["lost-PUT", "wrong", "short", ""]) {
+    writeFileSync(`.seed/${id}.jpg.fault`, mode);
+    expect(
+      (
+        await request.put(`/api/uploads/${id}/0`, { headers, data: jpeg })
+      ).status(),
+    ).toBe(mode ? 502 : 200);
+    expect(
+      (await request.get(`/api/media/${id}/original`, { headers })).status(),
+    ).toBe(404);
+  }
+  expect(
+    readFileSync(`.seed/${id}.jpg.trace`, "utf8").trim().split("\n"),
+  ).toEqual(["PUT", "HEAD", "HEAD", "HEAD"]);
+});
+
+test("reserved bytes cannot exceed the household limit across accounts", async ({
+  request,
+  baseURL,
+}) => {
+  const space = randomUUID();
+  for (let i = 0; i < 7; i++) {
+    const owner = i % 2 ? "b" : "a";
+    const bytes = 15_000_000_000;
+    const hashes = Array(Math.ceil(bytes / block)).fill(
+      digest(Buffer.from([i])),
+    );
+    const result = await request.post("/api/uploads", {
+      headers: {
+        "x-test-space": space,
+        "x-scenario": owner,
+        "X-Photo-Member": owner,
+        Origin: String(baseURL),
+      },
+      data: { title: "sample.mp4", type: "video/mp4", bytes, hashes },
+    });
+    expect(result.status()).toBe(i === 6 ? 507 : 200);
+  }
 });

@@ -11,8 +11,19 @@ import { contentId, fits, matchesHeader, valid } from "./backup";
 import { initialize } from "./db/schema";
 import { describeMedia, type Entry } from "./library";
 
-type Bindings = { SEED?: string; OBJECTS: Fetcher };
-type Upload = { hashes: string[]; tags: string[]; uploadId?: string };
+import { checkParts, present, type StorageEnv, s3 } from "./s3";
+
+type Bindings = StorageEnv & { SEED?: string };
+type Upload = {
+  hashes: string[];
+  tags: string[];
+  uploadId?: string;
+  putting?: boolean;
+  reconcile?: boolean;
+  completing?: boolean;
+  thumbnail?: number;
+  aborting?: boolean;
+};
 type Row = {
   id: string;
   data: string;
@@ -38,6 +49,7 @@ function sized(req: Request, max: number) {
 
 export class Household extends DurableObject<Bindings> {
   private sql = this.ctx.storage.sql;
+  private generation?: string;
   private busy = new Set<string>();
   constructor(ctx: DurableObjectState, env: Bindings) {
     super(ctx, env);
@@ -63,6 +75,25 @@ export class Household extends DurableObject<Bindings> {
     if (owner !== "a" && owner !== "b") return empty(403);
     // A restored catalog must not reuse old grants. The generation lives outside SQLite.
     const epoch = req.headers.get("X-Share-Epoch");
+    // Forget stale grants even if a prior environment value is accidentally reused.
+    if (this.generation !== (epoch ?? "")) {
+      const stored = this.sql
+        .exec<{ epoch: string }>("SELECT epoch FROM generation WHERE id=1")
+        .toArray()[0];
+      if (stored?.epoch !== (epoch ?? "")) {
+        this.ctx.storage.transactionSync(() => {
+          if (stored || !this.env.SEED || epoch !== "initial")
+            this.sql.exec(
+              "UPDATE media SET recipient=NULL WHERE recipient IS NOT NULL",
+            );
+          this.sql.exec(
+            "INSERT OR REPLACE INTO generation VALUES(1,?)",
+            epoch ?? "",
+          );
+        });
+      }
+      this.generation = epoch ?? "";
+    }
     const grant = epoch ? `${epoch}:${owner}` : null;
     if (req.method === "GET") {
       if (path === "/api/media") {
@@ -125,6 +156,7 @@ export class Household extends DurableObject<Bindings> {
       const data: Entry = {
         id,
         owner,
+        identity: `${id}-${digest}`,
         title: input.title,
         bytes: input.bytes,
         type: input.type,
@@ -158,8 +190,11 @@ export class Household extends DurableObject<Bindings> {
         .toArray();
       return empty(result.length ? 204 : 404);
     }
-    const match = /^\/api\/uploads\/([a-z0-9-]+)\/(\d+|finish)$/.exec(path);
-    if (!match || req.method !== "PUT") return empty(405);
+    const match = /^\/api\/uploads\/([a-z0-9-]+)\/(\d+|finish|abort)$/.exec(
+      path,
+    );
+    if (!match || req.method !== (match[2] === "abort" ? "DELETE" : "PUT"))
+      return empty(405);
     const [, id, action] = match;
     const row = this.sql
       .exec<Row>("SELECT * FROM media WHERE id=? AND owner=?", id, owner)
@@ -170,32 +205,47 @@ export class Household extends DurableObject<Bindings> {
     if (this.busy.size >= 2) return empty(429);
     this.busy.add(id);
     try {
-      return await this.write(req, url, row, action);
+      return await this.write(req, row, action);
     } finally {
       this.busy.delete(id);
     }
   }
-  private async write(req: Request, url: URL, row: Row, action: string) {
+  private async write(req: Request, row: Row, action: string) {
     const data = item(row);
     if (!data.type || !row.pending) return empty(409);
     const state: Upload = JSON.parse(row.pending);
     const id = data.id;
-    const key = new URL(`/${id}.${formats[data.type]}`, url);
+    const file = `${id}.${formats[data.type]}`;
+    const identity = data.identity;
+    if (!identity) return empty(409);
     const save = () =>
       this.sql.exec(
         "UPDATE media SET pending=? WHERE id=?",
         JSON.stringify(state),
         id,
       );
-    const send = async (
-      target: URL,
-      method: string,
-      body?: ArrayBuffer | string,
-    ) => {
-      const response = await this.env.OBJECTS.fetch(target, { method, body });
-      if (!response.ok) throw Error("storage failed");
-      return response;
-    };
+    if (action === "abort") {
+      if (!state.uploadId || state.completing) return empty(409);
+      state.aborting = true;
+      save();
+      const result = await s3(this.env, file, {
+        method: "DELETE",
+        uploadId: state.uploadId,
+      });
+      if (
+        result.status !== 204 &&
+        !(
+          result.status === 404 &&
+          (await result.text()).includes("<Code>NoSuchUpload</Code>")
+        )
+      )
+        return empty(502);
+      if (await present(this.env, file, identity, data.bytes))
+        return empty(409);
+      this.sql.exec("DELETE FROM media WHERE id=? AND ready=0", id);
+      return empty(204);
+    }
+    if (state.aborting) return empty(409);
     const next = state.tags.length;
     const multiple = state.hashes.length > 1;
     if (action !== "finish") {
@@ -210,24 +260,73 @@ export class Household extends DurableObject<Bindings> {
         (await hash(bytes)) !== state.hashes[next]
       )
         return empty(422);
-      if (multiple) {
-        if (!state.uploadId) {
-          const create = await send(new URL("?uploads", key), "POST");
-          const uploadId = /<UploadId>([^<]+)<\/UploadId>/.exec(
-            await create.text(),
-          )?.[1];
-          if (!uploadId) throw Error("missing upload ID");
-          state.uploadId = uploadId;
+      if (multiple && !state.uploadId) {
+        const create = await s3(this.env, file, { method: "POST", identity });
+        if (create.status !== 200) return empty(502);
+        const uploadId = /<UploadId>([^<]+)<\/UploadId>/.exec(
+          await create.text(),
+        )?.[1];
+        if (!uploadId) return empty(502);
+        state.uploadId = uploadId;
+        save();
+      }
+      const alreadyStored =
+        !multiple &&
+        state.putting &&
+        (await present(this.env, file, identity, data.bytes));
+      if (!alreadyStored) {
+        if (!multiple) {
+          state.putting = true;
           save();
         }
-        key.searchParams.set("uploadId", state.uploadId);
-        key.searchParams.set("partNumber", String(next + 1));
-      }
-      const result = await send(key, "PUT", bytes);
-      const tag = result.headers.get("etag");
-      if (!tag || !/^"[a-zA-Z0-9-]+"$/.test(tag))
-        throw Error("invalid part tag");
-      state.tags.push(tag);
+        const put = () =>
+          s3(this.env, file, {
+            method: "PUT",
+            body: bytes,
+            verifiedHash: state.hashes[next],
+            identity: multiple ? undefined : identity,
+            uploadId: state.uploadId,
+            part: multiple ? next + 1 : undefined,
+          });
+        if (state.reconcile && state.uploadId)
+          await checkParts(
+            this.env,
+            file,
+            state.uploadId,
+            state.tags,
+            expected,
+          );
+        let result = await put().catch(() => null);
+        const accepted = (response: Response | null) =>
+          response?.status === 200 &&
+          /^"[a-zA-Z0-9-]+"$/.test(response.headers.get("etag") ?? "");
+        if (
+          multiple &&
+          state.uploadId &&
+          !accepted(result) &&
+          (!result ||
+            result.status >= 500 ||
+            result.status === 408 ||
+            result.status === 200)
+        ) {
+          state.reconcile = true;
+          save();
+          await result?.body?.cancel().catch(() => {});
+          await checkParts(
+            this.env,
+            file,
+            state.uploadId,
+            state.tags,
+            expected,
+          );
+          // Same verified bytes and slot. A listed ETag alone cannot prove the lost PUT.
+          result = await put();
+        }
+        const tag = result?.headers.get("etag");
+        if (!tag || !accepted(result)) return empty(502);
+        delete state.reconcile;
+        state.tags.push(tag);
+      } else state.tags.push("confirmed");
       save();
       return Response.json({
         id,
@@ -238,26 +337,50 @@ export class Household extends DurableObject<Bindings> {
     if (next !== state.hashes.length) return empty(409);
     if (!sized(req, maxThumb)) return empty(413);
     const thumb = await req.arrayBuffer();
-    if (thumb.byteLength) {
-      if (!matchesHeader("image/jpeg", thumb)) return empty(422);
-      await send(new URL(`/${id}-thumb.jpg`, url), "PUT", thumb);
-      data.thumbnailBytes = thumb.byteLength;
+    if (thumb.byteLength && !matchesHeader("image/jpeg", thumb))
+      return empty(422);
+    if (multiple) {
+      if (!state.uploadId) return empty(409);
+      if (
+        !state.completing ||
+        !(await present(this.env, file, identity, data.bytes))
+      ) {
+        state.completing = true;
+        save();
+        const parts = state.tags
+          .map(
+            (tag, i) =>
+              `<Part><PartNumber>${i + 1}</PartNumber><ETag>${tag}</ETag></Part>`,
+          )
+          .join("");
+        // A timeout, NoSuchUpload or even HTTP 200 with an XML Error can be ambiguous.
+        // Only a matching object at this reservation's immutable key settles the upload.
+        const complete = await s3(this.env, file, {
+          method: "POST",
+          uploadId: state.uploadId,
+          body: `<CompleteMultipartUpload>${parts}</CompleteMultipartUpload>`,
+        }).catch(() => null);
+        await complete?.text().catch(() => {});
+        if (!(await present(this.env, file, identity, data.bytes)))
+          return empty(502);
+      }
     }
-    if (multiple && state.uploadId) {
-      key.searchParams.set("uploadId", state.uploadId);
-      const parts = state.tags
-        .map(
-          (tag, i) =>
-            `<Part><PartNumber>${i + 1}</PartNumber><ETag>${tag}</ETag></Part>`,
-        )
-        .join("");
-      const complete = await send(
-        key,
-        "POST",
-        `<CompleteMultipartUpload>${parts}</CompleteMultipartUpload>`,
-      );
-      if (!(await complete.text()).includes("<CompleteMultipartUploadResult"))
-        throw Error("completion failed");
+    const preview = `${id}-thumb.jpg`;
+    if (
+      state.thumbnail &&
+      (await present(this.env, preview, identity, state.thumbnail))
+    ) {
+      data.thumbnailBytes = state.thumbnail;
+    } else if (thumb.byteLength) {
+      state.thumbnail = thumb.byteLength;
+      save();
+      const saved = await s3(this.env, preview, {
+        method: "PUT",
+        body: thumb,
+        identity,
+      });
+      if (saved.status !== 200) return empty(502);
+      data.thumbnailBytes = thumb.byteLength;
     }
     this.sql.exec(
       "UPDATE media SET ready=1,reserved=?,data=?,pending=NULL WHERE id=?",

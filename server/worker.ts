@@ -1,11 +1,12 @@
 import { formats } from "../shared/backup";
 import { type Entry, interval } from "./library";
+import { type StorageEnv, s3 } from "./s3";
 
 export { Household } from "./household";
 
-type Env = {
+type Env = StorageEnv & {
   ASSETS: Fetcher;
-  OBJECTS: Fetcher;
+
   HOUSEHOLD: DurableObjectNamespace;
   AUD: string;
   SHARE_EPOCH?: string;
@@ -98,11 +99,14 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
       `attachment; filename="${file}"${item.type ? `; filename*=UTF-8''${encodeURIComponent(safeName).replaceAll("'", "%27")}` : ""}`,
     );
   const status = range === null ? 200 : 206;
-  const upstream = await env.OBJECTS.fetch(new URL(`/${file}`, url), {
-    headers: range === null ? {} : { Range: `bytes=${start}-${end}` },
+  const upstream = await s3(env, file, {
+    method: "GET",
+    range: range === null ? undefined : `bytes=${start}-${end}`,
   });
   if (
     upstream.status !== status ||
+    (item.identity &&
+      upstream.headers.get("x-amz-meta-identity") !== item.identity) ||
     !upstream.body ||
     upstream.headers.get("Content-Length") !== headers.get("Content-Length") ||
     upstream.headers.get("Content-Range") !== headers.get("Content-Range")

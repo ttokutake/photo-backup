@@ -7,7 +7,14 @@ import {
   mkdirSync,
   statSync,
 } from "node:fs";
-import { link, readFile, unlink } from "node:fs/promises";
+import {
+  link,
+  readdir,
+  readFile,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
@@ -26,13 +33,17 @@ export function storage(directory) {
   mkdirSync(directory, { recursive: true });
   return async (request) => {
     const url = new URL(request.url);
-    const key = url.pathname.slice(1);
+    const key = url.pathname.split("/").pop();
+    const identity = request.headers.get("x-amz-meta-identity");
     if (!/^[a-f0-9-]{36}(-thumb)?\.(jpg|png|mp4|mov|webp|heic|heif)$/.test(key))
       return fail();
     const path = `${directory}/${key}`;
     const query = url.searchParams;
-    if (request.method === "GET") {
-      if (!existsSync(path)) return fail();
+    if (
+      !query.has("uploadId") &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      if (!existsSync(path)) return new Response(null, { status: 404 });
       const size = statSync(path).size;
       const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range"));
       const start = range ? Number(range[1]) : 0;
@@ -40,6 +51,12 @@ export function storage(directory) {
       const headers = new Headers({
         "Content-Length": String(end - start + 1),
       });
+      if (existsSync(`${path}.meta`))
+        headers.set(
+          "x-amz-meta-identity",
+          await readFile(`${path}.meta`, "utf8"),
+        );
+      if (request.method === "HEAD") return new Response(null, { headers });
       if (range) headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
       return new Response(
         Readable.toWeb(createReadStream(path, { start, end })),
@@ -47,16 +64,38 @@ export function storage(directory) {
       );
     }
     if (query.has("uploads") && request.method === "POST") {
-      const id = randomUUID();
+      const id = `${randomUUID()}+=`;
       mkdirSync(`${path}.${id}`);
+      await writeFile(`${path}.${id}/meta`, identity);
       return new Response(
         `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
       );
     }
     const upload = query.get("uploadId");
     const folder = `${path}.${upload}`;
-    if (upload && (!/^[0-9a-f-]{36}$/.test(upload) || !existsSync(folder)))
-      return fail();
+    if (upload && !/^[0-9a-f-]{36}\+=$/.test(upload)) return fail();
+    if (upload && !existsSync(folder))
+      return new Response("<Error><Code>NoSuchUpload</Code></Error>", {
+        status: 404,
+      });
+    if (upload && request.method === "GET") {
+      const marker = Number(query.get("part-number-marker") ?? 0);
+      const numbers = (await readdir(folder))
+        .map(Number)
+        .filter((n) => n > marker)
+        .sort((a, b) => a - b);
+      const page = numbers.slice(0, 1000);
+      let xml = `<ListPartsResult><Bucket>local-fixtures</Bucket><Key>photo-backup/v1/${key}</Key><UploadId>${upload}</UploadId><PartNumberMarker>${marker}</PartNumberMarker><NextPartNumberMarker>${page.at(-1) ?? marker}</NextPartNumberMarker><IsTruncated>${numbers.length > page.length}</IsTruncated>`;
+      for (const n of page) {
+        const data = await readFile(`${folder}/${n}`);
+        xml += `<Part><PartNumber>${n}</PartNumber><Size>${data.length}</Size><ETag>${tag(data)}</ETag></Part>`;
+      }
+      return new Response(`${xml}</ListPartsResult>`);
+    }
+    if (upload && request.method === "DELETE") {
+      await rm(folder, { recursive: true });
+      return new Response(null, { status: 204 });
+    }
     if (request.method === "PUT") {
       const number = query.get("partNumber");
       if (upload && !/^[1-9]\d*$/.test(number)) return fail();
@@ -64,7 +103,10 @@ export function storage(directory) {
       const bytes = Buffer.from(await request.arrayBuffer());
       if (existsSync(target)) {
         if (!(await readFile(target)).equals(bytes)) return fail();
-      } else await publish(target, Readable.from([bytes]));
+      } else {
+        await publish(target, Readable.from([bytes]));
+        if (!upload) await writeFile(`${path}.meta`, identity, { flag: "wx" });
+      }
       return new Response(null, { headers: { ETag: tag(bytes) } });
     }
     if (upload && request.method === "POST") {
@@ -84,7 +126,8 @@ export function storage(directory) {
           }
         }
         await publish(path, assemble());
-        for (const [, number] of parts) await unlink(`${folder}/${number}`);
+        await link(`${folder}/meta`, `${path}.meta`);
+        await rm(folder, { recursive: true });
       }
       return new Response("<CompleteMultipartUploadResult/>");
     }

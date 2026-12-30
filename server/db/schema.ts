@@ -19,4 +19,10 @@ export function initialize(sql: SqlStorage) {
   sql.exec(`CREATE TRIGGER IF NOT EXISTS settle AFTER UPDATE OF reserved ON media BEGIN
     UPDATE usage SET used=used+NEW.reserved-OLD.reserved WHERE id=1;
   END`);
+  sql.exec(`CREATE TRIGGER IF NOT EXISTS release_pending AFTER DELETE ON media WHEN OLD.ready=0 BEGIN
+    UPDATE usage SET used=used-OLD.reserved WHERE id=1;
+  END`);
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS generation(id INTEGER PRIMARY KEY, epoch TEXT NOT NULL)",
+  );
 }

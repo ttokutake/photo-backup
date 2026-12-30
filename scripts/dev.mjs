@@ -1,6 +1,7 @@
 import {
   appendFileSync,
   createReadStream,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -9,6 +10,7 @@ import {
 } from "node:fs";
 import { Readable } from "node:stream";
 import { Miniflare } from "miniflare";
+import { bindings, verified } from "./signature.mjs";
 import { storage } from "./storage.mjs";
 
 const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8"));
@@ -22,13 +24,36 @@ const assets = new Set([
 ]);
 const test = process.env.PHOTO_E2E === "1";
 mkdirSync(".wrangler", { recursive: true });
-const directory = test ? mkdtempSync(".wrangler/test-") : ".wrangler/manual";
+const directory = test ? mkdtempSync(".wrangler/test-") : ".wrangler/s3";
 const saved = storage(`${directory}/objects`);
 async function object(request) {
-  const file = new URL(request.url).pathname.slice(1);
+  if (!(await verified(request))) return new Response(null, { status: 403 });
+  const file = new URL(request.url).pathname.split("/").pop();
   if (!files.has(file)) {
+    if (!test) return saved(request);
+    const path = `.seed/${file}`;
+    const fault = existsSync(`${path}.fault`)
+      ? readFileSync(`${path}.fault`, "utf8")
+      : "";
+    const op =
+      request.method === "GET" &&
+      new URL(request.url).searchParams.has("uploadId")
+        ? "list"
+        : request.method === "POST"
+          ? new URL(request.url).searchParams.has("uploadId")
+            ? "complete"
+            : "create"
+          : request.method;
+    appendFileSync(`${path}.trace`, `${op}\n`);
+    if (fault === "reject" && op === "complete")
+      return new Response("<Error><Code>InvalidPart</Code></Error>");
     const result = await saved(request);
-    if (test && request.method === "GET")
+    if (fault === `lost-${op}`) return new Response(null, { status: 503 });
+    if (fault === "wrong" && op === "HEAD")
+      result.headers.set("x-amz-meta-identity", "other");
+    if (fault === "short" && op === "HEAD")
+      result.headers.set("content-length", "1");
+    if (op === "GET")
       appendFileSync(
         ".seed/reads",
         `${result.headers.get("Content-Length")}\n`,
@@ -112,6 +137,12 @@ const runtime = new Miniflare({
         },
         exports: { Household: { type: "durable-object", storage: "sqlite" } },
         env: {
+          ...Object.fromEntries(
+            Object.entries(bindings).map(([k, value]) => [
+              k,
+              { type: "text", value },
+            ]),
+          ),
           HOUSEHOLD: {
             type: "durable-object",
             worker: config.name,

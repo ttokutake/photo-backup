@@ -1,6 +1,7 @@
 import type { Media } from "../shared/media";
 
 export type Entry = Omit<Media, "shared" | "mine" | "preview"> & {
+  identity?: string;
   owner: string;
   recipient?: string;
   bytes: number;
