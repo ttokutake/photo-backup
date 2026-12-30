@@ -1,8 +1,10 @@
 # Photo Backup
 
-夫婦それぞれが選んだ写真・動画を手動で保存し、必要な項目だけを相手と共有するローカル試作です。実際の B2 や Cloudflare Access には接続しません。鍵や個人データは使わず、tests/fixtures の合成ファイルだけで試してください。
+夫婦それぞれが選んだ写真・動画を手動で保存し、必要な項目だけを相手と共有するアプリです。
 
-## 開発
+## ローカル開発
+
+開発サーバーは認証とストレージを模擬し、Cloudflare Access や B2 には接続しません。鍵や個人データは使わず、`tests/fixtures` の合成ファイルだけで試してください。
 
 Node.js は [.node-version](.node-version)、pnpm は [package.json](package.json) の `packageManager` に合わせてください。依存関係の固定版は [pnpm-lock.yaml](pnpm-lock.yaml)、CI で使うツールと Actions の指定は [CI ワークフロー](.github/workflows/ci.yml) で確認できます。
 
@@ -32,8 +34,10 @@ pnpm exec playwright install --with-deps chromium webkit
 pnpm test:e2e
 ```
 
-Chrome 導入済みの CI は Chrome と WebKit を使います。システム Chromium だけで確認する場合は `CHROMIUM_PATH=/usr/bin/chromium pnpm test:e2e --project=chromium` を使います。build は Vite と Wrangler dry-run、E2E は生成した Worker を workerd で起動します。デプロイは行いません。
+Chrome 導入済みの CI は Chrome と WebKit を使います。システム Chromium だけで確認する場合は `CHROMIUM_PATH=/usr/bin/chromium pnpm test:e2e --project=chromium` を使います。build は Vite と Wrangler dry-run、E2E は生成した Worker を workerd で起動します。上記のコマンドではデプロイしません。
 
 [操作と制約](docs/spec.md)・[権限、保存方式、計測](docs/design.md)
 
-[配信前監査と GitHub Actions の設定](docs/production.md)（既定では配信無効）
+## 本番配信
+
+配信は既定で無効です。[配信前監査と GitHub Actions の設定](docs/production.md)に沿って、配信を有効にする前に手動監査の成功を確認します。配信を有効にすると、保護された main への次回以降の push ごとに CI が再監査し、検査に合格した Worker を配信します。
