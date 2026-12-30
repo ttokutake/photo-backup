@@ -1,0 +1,7 @@
+{
+  "extends": ["config:recommended"],
+  "enabledManagers": ["npm"],
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "automerge": false
+}

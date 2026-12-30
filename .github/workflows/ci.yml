@@ -1,0 +1,51 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  WRANGLER_SEND_METRICS: "false"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm test
+      - run: pnpm dev:seed
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps webkit
+      - name: Compare dry-run inputs and test with Chrome and WebKit
+        run: |
+          sha256sum bundle/worker.js dist/index.html dist/assets/* dist/*.png dist/manifest.webmanifest wrangler.jsonc > "$RUNNER_TEMP/manifest"
+          pnpm exec wrangler deploy bundle/worker.js --no-bundle --config wrangler.jsonc --dry-run --outdir "$RUNNER_TEMP/roundtrip"
+          cmp bundle/worker.js "$RUNNER_TEMP/roundtrip/worker.js"
+          pnpm test:e2e
+          sha256sum -c "$RUNNER_TEMP/manifest"
+      # Keep the review mandatory even if a preceding browser test fails.
+      - name: Review dependency changes
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
