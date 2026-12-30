@@ -15,8 +15,8 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 ### 初回だけ行う操作
 
-1. Zero Trust → Access controls → Applications で写真用アプリを開き、アプリ ID（UUID、AUD とは別）と宛先 Worker の workers.dev ホスト名を確認する。ホスト名が見えなければ Workers & Pages → photo-backup で確認する。共通 Allow ポリシーと Google のみが紐付き、Preview URLs が無効であることを確認する。
-2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell 5.1 で下のブロック全体を一度だけ実行する。ホスト名（https:// や末尾の / を除く）とアプリ ID の入力は画面に表示されない。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
+1. Zero Trust → Access controls → Applications で写真用アプリを開き、宛先 Worker の workers.dev ホスト名を確認する。ホスト名が見えなければ Workers & Pages → photo-backup で確認する。共通 Allow ポリシーと Google のみが紐付き、Preview URLs が無効であることを確認する。
+2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell 5.1 で下のブロック全体を一度だけ実行する。ホスト名（https:// や末尾の / を除く）だけを入力する。入力は画面に表示されない。アプリ ID は自動取得する。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
 3. 完了後、所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
 4. 配信前に下記の `MEMBERS` を登録する。監査に会員一覧の権限は不要。
 
@@ -40,14 +40,10 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
     if ($LASTEXITCODE -ne 0 -or $keys -contains 'PHOTO_BACKUP_TARGET') { throw "Check $environment" }
   }
   $hostnameInput = Read-Host 'photo-backup workers.dev hostname only' -AsSecureString
-  $appInput = Read-Host 'Access application ID' -AsSecureString
   $workerHost = [Net.NetworkCredential]::new('', $hostnameInput).Password.Trim().ToLowerInvariant()
-  $application = [Net.NetworkCredential]::new('', $appInput).Password.Trim().ToLowerInvariant()
   if ($workerHost -cnotmatch '^photo-backup\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$') { throw 'Invalid hostname' }
-  if ($application -cnotmatch '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$') { throw 'Invalid application ID' }
   $target = [ordered]@{
     host = $workerHost
-    app = $application
     B2_BUCKET = $repo.Replace('/', '-')
     B2_REGION = 'us-west-004'
     SHARE_EPOCH = [guid]::NewGuid().ToString()
@@ -71,7 +67,7 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 ### 監査の範囲
 
-`infra/trust.json` は共有買い物リストの main（8004550e0df3）で確認したホスト名、Google IdP とポリシー参照のハッシュ3点。ホスト名はアプリ名部分を同リスト名に置換して共通のアカウントサブドメインを確認する。別アプリの API、一覧、ポリシー本体や会員にはアクセスしない。指定したアプリ詳細に紐付け情報がなければ停止する。
+`infra/trust.json` は共有買い物リストの main（8004550e0df3）で確認したホスト名、Google IdP とポリシー参照のハッシュ3点。ホスト名はアプリ名部分を同リスト名に置換して共通のアカウントサブドメインを確認する。個別トークンで見える Access アプリ一覧が厳密に1件で、期待する Worker と一致する場合だけその詳細を取得する。件数不明なら次ページが空か確認する。権限不足、複数件、一覧と詳細の不一致では停止し、権限を広げない。ポリシー本体や会員にはアクセスしない。既に登録済みの app があれば引き続き照合する。
 
 初回も上記を照合し、アカウント、ホスト、Worker ID、アプリ ID、AUD、ポリシー ID、IdP ID の組全体の SHA-256 だけを候補として表示する。監査用の権限で GitHub 設定を書き換えない。固定後は値の不一致、未登録、両環境の設定差異で配信を止める。候補は配信の承認には使えない。
 

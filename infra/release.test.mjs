@@ -34,7 +34,6 @@ function setup(ctx) {
   const id = () => crypto.randomUUID();
   const t = {
     host: "photo-backup.example.workers.dev",
-    app: id(),
     B2_REGION: "us-west-000",
     B2_BUCKET: "example",
     SHARE_EPOCH: id(),
@@ -62,7 +61,8 @@ function setup(ctx) {
     },
   };
   const app = {
-    id: t.app,
+    id: id(),
+    name: "Synthetic photos",
     type: "self_hosted",
     aud: hash(id()),
     destinations: [{ type: "worker", worker_id: w.id }],
@@ -75,7 +75,7 @@ function setup(ctx) {
       env.CLOUDFLARE_ACCOUNT_ID,
       t.host,
       w.id,
-      t.app,
+      app.id,
       app.aud,
       app.policies[0].id,
       app.allowed_idps[0],
@@ -122,11 +122,16 @@ function setup(ctx) {
     const prefix = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/`;
     const result = new Map([
       ["workers/workers/photo-backup", w],
-      [`access/apps/${t.app}`, app],
+      ["access/apps?page=1&per_page=50", [app]],
+      [`access/apps/${app.id}`, app],
       ["workers/scripts/photo-backup/secrets", secrets],
     ]).get(url.slice(prefix.length));
     assert.ok(url.startsWith(prefix) && result);
-    return Response.json({ success: true, result });
+    return Response.json({
+      success: true,
+      result,
+      result_info: { total_count: 1 },
+    });
   };
   async function authorize() {
     const { scope, audience, time } = await audit(env, request);
@@ -137,7 +142,7 @@ function setup(ctx) {
 test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
   const { env, app, dir, request, authorize, calls } = setup(ctx);
   await authorize();
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
   let path;
   await publish(
     env,
@@ -158,7 +163,7 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
     request,
   );
   assert.equal(existsSync(path), false);
-  assert.equal(calls.length, 12);
+  assert.equal(calls.length, 13);
 });
 test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   const { w, env, app, secrets, request, t, audit } = setup(ctx);
@@ -259,7 +264,7 @@ test("only a manual initial audit with publishing off can produce a digest, neve
   const candidate = await audit(initial, request);
   assert.deepEqual(candidate, { pin: env.PHOTO_BACKUP_PIN });
   assert.match(candidate.pin, /^[a-f0-9]{64}$/);
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
   for (const [obj, key, value] of [
     [app.policies[0], "id", crypto.randomUUID()],
     [app, "allowed_idps", [crypto.randomUUID()]],
@@ -276,4 +281,85 @@ test("only a manual initial audit with publishing off can produce a digest, neve
   await assert.rejects(audit(env, request));
   app.policies[0].decision = "bypass";
   await assert.rejects(audit(initial, request));
+});
+test("only a single visible application can lead to a detail request", async (ctx) => {
+  const { audit, env, request, calls, app, t } = setup(ctx);
+  const first = "access/apps?page=1&per_page=50",
+    second = "access/apps?page=2&per_page=50";
+  const page = (rows, info) =>
+    Response.json({ success: true, result: rows, result_info: info });
+  const run = (rows, info, next = []) =>
+    audit(env, (url, opt) =>
+      url.endsWith(first)
+        ? page(rows, info)
+        : url.endsWith(second)
+          ? page(next)
+          : request(url, opt),
+    );
+  for (const [rows, info, next] of [
+    [[], { total_count: 0 }],
+    [[app, app]],
+    [[app], { total_count: 2 }],
+    [[app], { total_pages: 2 }],
+    [[app], { page: 2 }],
+    [[app], { count: 0 }],
+    [[app], undefined, [app]],
+    [[{ ...app, id: "../path" }]],
+    [
+      [
+        {
+          ...app,
+          destinations: [{ ...app.destinations[0], uri: "other.invalid" }],
+        },
+      ],
+    ],
+    [
+      [
+        {
+          ...app,
+          destinations: [{ type: "worker", worker_id: "b".repeat(32) }],
+        },
+      ],
+    ],
+  ])
+    await assert.rejects(run(rows, info, next));
+  await assert.rejects(
+    audit(env, (url, opt) =>
+      url.endsWith(first)
+        ? new Response(null, { status: 403 })
+        : request(url, opt),
+    ),
+  );
+  await assert.rejects(
+    audit(
+      {
+        ...env,
+        PHOTO_BACKUP_TARGET: JSON.stringify({ ...t, app: crypto.randomUUID() }),
+      },
+      request,
+    ),
+  );
+  assert.ok(calls.every((url) => !url.includes("/access/apps/")));
+  await run([{ ...app, aud: undefined }]);
+  await run([app], {
+    total_count: 1,
+    total_pages: 1,
+    page: 1,
+    per_page: 50,
+    count: 1,
+  });
+  await audit(
+    { ...env, PHOTO_BACKUP_TARGET: JSON.stringify({ ...t, app: app.id }) },
+    request,
+  );
+  for (const patch of [
+    { name: "changed" },
+    { aud: hash("other") },
+    { id: crypto.randomUUID() },
+    { policies: [{ id: crypto.randomUUID(), precedence: 1 }] },
+    { allowed_idps: [crypto.randomUUID()] },
+  ])
+    await assert.rejects(run([{ ...app, ...patch }], { total_count: 1 }));
+  app.id = crypto.randomUUID();
+  await assert.rejects(audit(env, request));
 });

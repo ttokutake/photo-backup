@@ -26,12 +26,13 @@ function settings(env) {
         "B2_BUCKET",
         "B2_REGION",
         "SHARE_EPOCH",
-        "app",
+        ...(Object.hasOwn(t, "app") ? ["app"] : []),
         "host",
       ]) &&
-      [t.app, t.SHARE_EPOCH].every(
-        (v) => typeof v === "string" && uuid.test(v),
-      ) &&
+      (t.app === undefined ||
+        (typeof t.app === "string" && uuid.test(t.app))) &&
+      typeof t.SHARE_EPOCH === "string" &&
+      uuid.test(t.SHARE_EPOCH) &&
       typeof t.host === "string" &&
       /^photo-backup\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/.test(
         t.host,
@@ -88,6 +89,35 @@ export async function login(host, request) {
     );
   }
 }
+// The token must see exactly one app. Never search through a wider scope.
+async function singleApp(get) {
+  async function page(number, count) {
+    const { result, result_info: info = {} } = await get(
+      `access/apps?page=${number}&per_page=50`,
+    );
+    check(
+      Array.isArray(result) &&
+        result.length === count &&
+        info &&
+        typeof info === "object" &&
+        !Array.isArray(info) &&
+        Object.keys(info).every((k) =>
+          ["page", "per_page", "count", "total_count", "total_pages"].includes(
+            k,
+          ),
+        ) &&
+        (info.page === undefined || info.page === number) &&
+        (info.per_page === undefined || info.per_page === 50) &&
+        (info.count === undefined || info.count === count) &&
+        (info.total_count === undefined || info.total_count === 1) &&
+        (info.total_pages === undefined || info.total_pages === 1),
+    );
+    return { app: result[0], total: info.total_count };
+  }
+  const { app, total } = await page(1, 1);
+  if (total === undefined) await page(2, 0);
+  return app;
+}
 export async function audit(env, request = fetch, trust = trusted) {
   const initial = env.PIN_CANDIDATE === "true";
   if (initial)
@@ -116,9 +146,9 @@ export async function audit(env, request = fetch, trust = trusted) {
     check(res.status === 200 && !res.redirected);
     const body = await res.json();
     check(body.success === true);
-    return body.result;
+    return body;
   }
-  const w = await get("workers/workers/photo-backup");
+  const { result: w } = await get("workers/workers/photo-backup");
   const origin = `https://${t.host}`;
   check(
     w.name === "photo-backup" &&
@@ -127,29 +157,48 @@ export async function audit(env, request = fetch, trust = trusted) {
       w.subdomain.previews_enabled === false &&
       [origin, `${origin}/`].includes(w.subdomain.url),
   );
-  const app = await get(`access/apps/${t.app}`);
-  const dest = one(app.destinations);
-  const link = one(app.policies);
-  const google = one(app.allowed_idps);
-  const binding = { type: "worker", worker_id: w.id };
+  function bindingOf(app) {
+    const dest = one(app.destinations);
+    const link = one(app.policies);
+    const google = one(app.allowed_idps);
+    const binding = { type: "worker", worker_id: w.id };
+    check(
+      typeof app.id === "string" &&
+        uuid.test(app.id) &&
+        (t.app === undefined || t.app === app.id) &&
+        app.type === "self_hosted" &&
+        (app.aud === undefined || hex(app.aud, 64)) &&
+        !Object.hasOwn(app, "domain") &&
+        (app.self_hosted_domains === undefined ||
+          equal(app.self_hosted_domains, [t.host])) &&
+        (equal(dest, binding) || equal(dest, { ...binding, uri: t.host })) &&
+        typeof google === "string" &&
+        uuid.test(google) &&
+        app.read_service_tokens_from_header === undefined &&
+        [undefined, false].includes(app.allow_authenticate_via_warp) &&
+        [undefined, false].includes(app.options_preflight_bypass) &&
+        typeof link?.id === "string" &&
+        uuid.test(link.id) &&
+        link.precedence === 1 &&
+        [undefined, true].includes(link.reusable) &&
+        [undefined, "allow"].includes(link.decision),
+    );
+    return { google, link };
+  }
+  const listed = await singleApp(get);
+  const first = bindingOf(listed);
+  const { result: app } = await get(`access/apps/${listed.id}`);
+  const { google, link } = bindingOf(app);
   check(
-    app.id === t.app &&
-      app.type === "self_hosted" &&
+    app.id === listed.id &&
+      typeof app.name === "string" &&
+      app.name.length > 0 &&
+      app.name === listed.name &&
+      equal(app.destinations, listed.destinations) &&
+      first.google === google &&
+      first.link.id === link.id &&
       hex(app.aud, 64) &&
-      !Object.hasOwn(app, "domain") &&
-      (app.self_hosted_domains === undefined ||
-        equal(app.self_hosted_domains, [t.host])) &&
-      (equal(dest, binding) || equal(dest, { ...binding, uri: t.host })) &&
-      typeof google === "string" &&
-      uuid.test(google) &&
-      app.read_service_tokens_from_header === undefined &&
-      [undefined, false].includes(app.allow_authenticate_via_warp) &&
-      [undefined, false].includes(app.options_preflight_bypass) &&
-      typeof link?.id === "string" &&
-      uuid.test(link.id) &&
-      link.precedence === 1 &&
-      [undefined, true].includes(link.reusable) &&
-      [undefined, "allow"].includes(link.decision),
+      (listed.aud === undefined || listed.aud === app.aud),
   );
   // Match the shared policy reference and Google IdP even on the first run.
   check(
@@ -171,14 +220,14 @@ export async function audit(env, request = fetch, trust = trusted) {
       env.CLOUDFLARE_ACCOUNT_ID,
       t.host,
       w.id,
-      t.app,
+      app.id,
       app.aud,
       link.id,
       google,
     ]),
   );
   check(initial || pin === env.PHOTO_BACKUP_PIN);
-  const secrets = await get("workers/scripts/photo-backup/secrets");
+  const { result: secrets } = await get("workers/scripts/photo-backup/secrets");
   check(
     Array.isArray(secrets) &&
       ["B2_KEY_ID", "B2_APPLICATION_KEY"].every((name) =>
