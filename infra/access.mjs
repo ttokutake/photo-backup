@@ -50,6 +50,7 @@ export function scope(env, audience, time, worker) {
       env.TRUSTED_MAIN === env.GITHUB_SHA &&
       /^\d+$/.test(env.GITHUB_RUN_ID),
   );
+  verifySqlite(env, worker.active.namespace);
   return hash(
     JSON.stringify([
       env.GITHUB_RUN_ID,
@@ -58,6 +59,7 @@ export function scope(env, audience, time, worker) {
       target(env),
       worker,
       env.PHOTO_BACKUP_PIN,
+      env.PHOTO_BACKUP_SQLITE_PIN,
       env.MANIFEST,
       audience,
       time,
@@ -361,81 +363,21 @@ function localHousehold(version) {
   )
     return binding.namespace_id;
 }
-// The account endpoint has no namespace-id filter. Use only the scoped
-// read credential. Keep only IDs during pagination to reject duplicates.
-async function verifySqlite(get, namespace, progress) {
-  const limit = 20;
-  const seen = new Set();
-  let matched = false;
-  let total;
-  for (let page = 1; page <= 5; page++) {
-    progress.stage = "NAMESPACE_LIST";
-    const { result: rows, result_info: info = {} } = await get(
-      `workers/durable_objects/namespaces?page=${page}&per_page=${limit}`,
-    );
-    progress.stage = "NAMESPACE_PAGE";
-    check(
-      Array.isArray(rows) &&
-        rows.length <= limit &&
-        info &&
-        typeof info === "object" &&
-        !Array.isArray(info) &&
-        Object.keys(info).every((key) =>
-          ["page", "per_page", "count", "total_count", "total_pages"].includes(
-            key,
-          ),
-        ) &&
-        (info.page === undefined || info.page === page) &&
-        (info.per_page === undefined || info.per_page === limit) &&
-        (info.count === undefined || info.count === rows.length),
-    );
-    if (page === 1) total = info.total_count;
-    check(
-      info.total_count === total &&
-        (total === undefined ||
-          (Number.isSafeInteger(total) && total > 0 && total <= limit * 5)),
-    );
-    if (info.total_pages !== undefined)
-      check(
-        total !== undefined && info.total_pages === Math.ceil(total / limit),
-      );
-    for (const row of rows) {
-      check(
-        hex(row?.id, 32) &&
-          !seen.has(row.id) &&
-          typeof row.script === "string" &&
-          row.script &&
-          typeof row.class === "string" &&
-          row.class,
-      );
-      seen.add(row.id);
-      if (
-        row.id === namespace ||
-        (row.script === "photo-backup" && row.class === "Household")
-      ) {
-        progress.stage = "NAMESPACE_IDENTITY";
-        check(
-          !matched &&
-            row.id === namespace &&
-            row.script === "photo-backup" &&
-            row.class === "Household",
-        );
-        progress.stage = "NAMESPACE_SQLITE";
-        check(row.use_sqlite === true);
-        matched = true;
-        progress.stage = "NAMESPACE_PAGE";
-      }
-    }
-    if (total !== undefined) check(seen.size <= total);
-    if (total === undefined ? rows.length === 0 : seen.size === total) {
-      progress.stage = "NAMESPACE_MISSING";
-      check(matched);
-      return;
-    }
-    check(total === undefined || rows.length === limit);
-  }
-  progress.stage = "NAMESPACE_LIMIT";
-  check(false);
+// The owner verifies the immutable backend in Dashboard once per pinned
+// namespace. Never request an account-wide namespace list or auto-enroll.
+function verifySqlite(env, namespace) {
+  check(
+    hex(namespace, 32) &&
+      hex(env.PHOTO_BACKUP_SQLITE_PIN, 64) &&
+      env.PHOTO_BACKUP_SQLITE_PIN ===
+        hash(
+          JSON.stringify([
+            "sqlite-confirmation-v1",
+            env.PHOTO_BACKUP_PIN,
+            namespace,
+          ]),
+        ),
+  );
 }
 export async function activeVersion(get, progress = {}, receipt) {
   progress.stage = "LATEST_VERSION";
@@ -674,7 +616,10 @@ async function inspect(env, request, trust, progress) {
   progress.stage = "PIN";
   check(initial || pin === env.PHOTO_BACKUP_PIN);
 
-  await verifySqlite(get, active.namespace, progress);
+  if (!initial) {
+    progress.stage = "SQLITE_PIN";
+    verifySqlite(env, active.namespace);
+  }
   progress.stage = "ANONYMOUS_REDIRECT";
   await login(w.host, request);
   progress.stage = "RECEIPT";
@@ -699,9 +644,10 @@ if (import.meta.main) {
     else
       for (const [key, value] of Object.entries(receipt))
         appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
-    console.log(
-      "Worker, Access binding, SQLite namespace, B2 secret names and anonymous login confirmed",
-    );
+    if (!receipt.pin)
+      console.log(
+        "Worker, Access binding, SQLite confirmation pin, B2 secret names and anonymous login confirmed",
+      );
   } catch (error) {
     for (const code of auditFailureCode(error).split(","))
       console.error(`ACCESS_AUDIT_${code}`);
