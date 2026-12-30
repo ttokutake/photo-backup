@@ -27,6 +27,12 @@ function change(page: Page, type: string) {
     window.dispatchEvent(new CustomEvent("test-network", { detail }));
   }, type);
 }
+async function enableWifi(page: Page) {
+  await page.getByRole("button", { name: "設定" }).click();
+  await page.getByRole("checkbox", { name: "Wi-Fi 接続時のみ送信" }).check();
+  await page.locator("#settings button").click();
+  await expect(page.locator("#wifi")).toBeHidden();
+}
 test("Wi-Fi only fails closed without type support and normal mode still works", async ({
   page,
 }) => {
@@ -37,7 +43,7 @@ test("Wi-Fi only fails closed without type support and normal mode still works",
   });
   await page.locator("#files").setInputFiles(jpeg);
   await expect(page.locator("#wifi")).not.toBeChecked();
-  await page.locator("#wifi").check();
+  await enableWifi(page);
   await expect(page.locator("#connection")).toContainText("確認できない");
   await expect(page.locator("#begin")).toBeDisabled();
   await page.reload();
@@ -46,11 +52,13 @@ test("Wi-Fi only fails closed without type support and normal mode still works",
   await expect(page.locator("#wifi")).toBeChecked();
   await expect(page.locator("#begin")).toBeDisabled();
   expect(writes).toBe(0);
+  await page.locator("#openSettings").click();
   page.once("dialog", (dialog) => dialog.dismiss());
   await page.locator("#wifi").click();
   await expect(page.locator("#wifi")).toBeChecked();
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#wifi").uncheck();
+  await page.locator("#settings button").click();
   await page.locator("#begin").click();
   await expect(page.locator("#stage")).toContainText("100%");
   expect(writes).toBe(3);
@@ -68,7 +76,7 @@ test("connection loss aborts an in-flight part and requires explicit resume", as
     .locator("#files")
     .setInputFiles({ name: "film.mp4", mimeType: "video/mp4", buffer });
   await expect(page.locator("#wifi")).not.toBeChecked();
-  await page.locator("#wifi").check();
+  await enableWifi(page);
   const button = page.locator("#begin");
   await expect(button).toBeDisabled();
   await change(page, "unknown");
@@ -130,7 +138,7 @@ test("slow upload, error and duplicate show distinct counts and keep controls vi
   await expect(page.locator("#stage")).toContainText("照合中");
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await expect(page.locator("#meter")).toBeInViewport({ ratio: 1 });
-  await expect(page.locator("#reload")).toBeDisabled();
+  await expect(page.locator("#openSettings")).toBeDisabled();
   await expect(page.locator("#pick")).toBeDisabled();
   expect(
     await page.evaluate(() => document.body.scrollWidth <= innerWidth),
@@ -208,19 +216,25 @@ test("closing the page then reselecting sends only the unfinished suffix", async
     await p.locator("#files").setInputFiles(files);
     await p.locator("#begin").click();
   };
-  const pending = Promise.withResolvers<void>();
-  const gate = Promise.withResolvers<void>();
-  await page.route("**/api/uploads/*/1", async (route) => {
-    pending.resolve();
-    await gate.promise;
-    await route.abort().catch(() => {});
+  // Closing a page can release an intercepted request in WebKit. Hold the
+  // second part before it reaches the transport so it is definitely unsaved.
+  await page.addInitScript(() => {
+    const send = window.fetch;
+    window.fetch = (url, init) => {
+      if (/\/api\/uploads\/[^/]+\/1$/.test(String(url))) {
+        document.body.dataset.pendingPart = "1";
+        return new Promise<Response>(() => {});
+      }
+      return send(url, init);
+    };
   });
   await choose(page);
-  await pending.promise;
+  await expect(page.locator("body")).toHaveAttribute("data-pending-part", "1", {
+    timeout: 15000,
+  });
   await expect(page.locator("#total")).toContainText("1 / 2件");
   const next = await context.newPage();
   await page.close();
-  gate.resolve();
   const requests: string[] = [];
   await next.addInitScript(() => {
     const send = window.fetch;
@@ -297,8 +311,7 @@ test("Wi-Fi opt-in is per browser and per member", async ({
     await expect(p.locator("#pick")).toBeEnabled();
     await p.locator("#files").setInputFiles(jpeg);
   };
-  await page.locator("#files").setInputFiles(jpeg);
-  await page.locator("#wifi").check();
+  await enableWifi(page);
   await page.setExtraHTTPHeaders({ "x-scenario": "b" });
   await pick(page);
   await expect(page.locator("#wifi")).not.toBeChecked();
@@ -321,7 +334,7 @@ test("each send rechecks the connection even before a change event", async ({
 }) => {
   await setup(page, "wifi");
   await page.locator("#files").setInputFiles(jpeg);
-  await page.locator("#wifi").check();
+  await enableWifi(page);
   const writes: string[] = [];
   page.on("request", (r) => {
     if (r.method() !== "GET") writes.push(r.method());
@@ -339,4 +352,35 @@ test("each send rechecks the connection even before a change event", async ({
   await expect(page.locator("#stage")).toContainText("中断");
   await expect(page.locator("#begin")).toBeDisabled();
   expect(writes).toEqual(["POST"]);
+});
+
+test("mobile header opens settings without refreshing the library", async ({
+  page,
+}) => {
+  let lists = 0;
+  await page.route("**/api/media", async (route) => {
+    lists++;
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      headers: { ...response.headers(), "x-photo-storage": "b2" },
+    });
+  });
+  await page.goto("/");
+  const button = page.getByRole("button", { name: "設定" });
+  await expect(button).toBeEnabled();
+  await expect(page.locator("header button")).toHaveCount(1);
+  await expect(page.locator("header small")).toBeHidden();
+  await expect(page.locator("header")).not.toContainText("B2");
+  await expect(page.locator("#wifi")).toBeHidden();
+  await button.click();
+  await expect(page.getByRole("dialog", { name: "設定" })).toBeVisible();
+  await expect(page.locator("#wifi")).not.toBeChecked();
+  await expect(page.locator("#settings button")).toBeInViewport();
+  await page.locator("#settings button").click();
+  await page.locator("#files").setInputFiles(jpeg);
+  await expect(page.locator("#backup #wifi")).toHaveCount(0);
+  await expect(page.locator("#destination")).toContainText("非公開の B2");
+  await expect(page.locator("#begin")).toBeEnabled();
+  expect(lists).toBe(1);
 });

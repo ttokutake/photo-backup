@@ -46,7 +46,7 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
     960,
   );
   await page.getByText("相手に共有").click();
-  await expect(page.locator("dialog")).not.toBeVisible();
+  await expect(page.locator("#preview")).not.toBeVisible();
   expect((await (await other()).body()).equals(jpeg)).toBe(true);
   expect(
     (
@@ -57,7 +57,7 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
   ).toBe(404);
   await page.getByText("night.jpg", { exact: true }).click();
   await page.getByText("共有を解除").click();
-  await expect(page.locator("dialog")).not.toBeVisible();
+  await expect(page.locator("#preview")).not.toBeVisible();
   expect((await other()).status()).toBe(404);
   await page.locator("#files").setInputFiles({
     name: "renamed.jpg",
