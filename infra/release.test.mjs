@@ -843,3 +843,95 @@ test("empty dashboard tags are distinct from applied migrations and never bypass
     code: "PLACEHOLDER_BINDINGS,PLACEHOLDER_ASSETS,PLACEHOLDER_DEPLOYMENT,PLACEHOLDER_TRAFFIC_SHAPE",
   });
 });
+test("an existing SQLite export and v1 remain diagnostic only, without reading DOs or exposing upstream strings", async (ctx) => {
+  const state = setup(ctx);
+  dashboard(state);
+  const { env, version, request, calls, audit } = state;
+  const privateLabel = crypto.randomUUID();
+  const binding = {
+    name: "HOUSEHOLD",
+    type: "durable_object_namespace",
+    class_name: "Household",
+    namespace_id: "a".repeat(32),
+  };
+  version.bindings.push(binding);
+  version.migration_tag = "v1";
+  version.exports = {
+    Household: { type: "durable-object", storage: "sqlite" },
+  };
+  version.migrations = {
+    new_tag: "v1",
+    steps: [{ new_sqlite_classes: ["Household"] }],
+  };
+  async function diagnose(expected) {
+    const notes = [];
+    calls.length = 0;
+    await assert.rejects(
+      audit(env, request, (c) => notes.push(c)),
+      (error) => {
+        assert.ok(auditFailureCode(error).includes("PLACEHOLDER_MIGRATION_V1"));
+        assert.ok(auditFailureCode(error).includes("PLACEHOLDER_BINDINGS"));
+        return true;
+      },
+    );
+    assert.equal(calls.length, 5);
+    assert.ok(
+      notes.every(
+        (c) => /^DIAG_[A-Z0-9_]+$/.test(c) && !c.includes(privateLabel),
+      ),
+    );
+    for (const code of expected)
+      assert.ok(notes.includes(`DIAG_${code}`), code);
+  }
+  await diagnose([
+    "COUNT_FOUR",
+    "KEY_ID_OK",
+    "APP_KEY_OK",
+    "HOUSEHOLD_OK",
+    "ASSETS_OK",
+    "MEMBERS_ABSENT",
+    "DO_COUNT_ONE",
+    "DO_CLASS_MATCH",
+    "DO_SCRIPT_ABSENT",
+    "DO_ENV_ABSENT",
+    "DO_DISPATCH_ABSENT",
+    "DO_NAMESPACE_PRESENT",
+    "DO_EXPORTS_ONE",
+    "HOUSEHOLD_SQLITE",
+    "MIGRATIONS_SQLITE_V1",
+    "EXTRA_ZERO",
+  ]);
+  version.exports.Household.storage = "legacy-kv";
+  binding.class_name = privateLabel;
+  binding.script_name = privateLabel;
+  binding.namespace_id = privateLabel;
+  version.migrations = { deleted_classes: [privateLabel] };
+  version.bindings.push(
+    { name: privateLabel, type: "plain_text", text: privateLabel },
+    { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
+  );
+  await diagnose([
+    "COUNT_SIX",
+    "DO_CLASS_UNKNOWN",
+    "DO_SCRIPT_UNVERIFIED",
+    "DO_NAMESPACE_UNVERIFIED",
+    "HOUSEHOLD_LEGACY_KV",
+    "MIGRATIONS_OTHER",
+    "EXTRA_ONE",
+    "EXTRA_TYPE_PLAIN",
+    "MEMBERS_OK",
+  ]);
+  delete version.exports;
+  delete version.migrations;
+  version.bindings.push(
+    { name: crypto.randomUUID(), type: "durable_object_namespace" },
+    { name: crypto.randomUUID(), type: privateLabel },
+  );
+  await diagnose([
+    "DO_COUNT_TWO",
+    "EXTRA_TYPE_DO",
+    "EXTRA_TYPE_OTHER",
+    "EXPORTS_UNAVAILABLE",
+    "MIGRATIONS_UNAVAILABLE",
+  ]);
+});

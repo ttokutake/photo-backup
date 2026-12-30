@@ -222,6 +222,121 @@ function bindingFailures(version) {
     failures.add("ENV_FIELD");
   return [...failures].sort();
 }
+// Diagnostics only. Never infer that a namespace is safe to adopt from a
+// matching tag, binding, or even a SQLite export. Do not request its data.
+function describePlaceholder(version, note) {
+  const rows = version.bindings;
+  const counts = [
+    "ZERO",
+    "ONE",
+    "TWO",
+    "THREE",
+    "FOUR",
+    "FIVE",
+    "SIX",
+    "SEVEN",
+    "EIGHT",
+  ];
+  const count = (n) => counts[n] ?? "MANY";
+  note(`COUNT_${count(rows.length)}`);
+  const expected = new Map([
+    ["B2_KEY_ID", ["KEY_ID", "secret_text"]],
+    ["B2_APPLICATION_KEY", ["APP_KEY", "secret_text"]],
+    ["ASSETS", ["ASSETS", "assets"]],
+    ["HOUSEHOLD", ["HOUSEHOLD", "durable_object_namespace"]],
+    ["ACCESS_ALLOWED_EMAILS_JSON", ["MEMBERS", "secret_text"]],
+    ["AUD", ["AUD", "plain_text"]],
+    ["B2_BUCKET", ["BUCKET", "plain_text"]],
+    ["B2_REGION", ["REGION", "plain_text"]],
+    ["SHARE_EPOCH", ["EPOCH", "plain_text"]],
+  ]);
+  for (const [name, [label, type]] of expected) {
+    const matches = rows.filter((b) => b?.name === name);
+    const status = !matches.length
+      ? "ABSENT"
+      : matches.length !== 1
+        ? "DUPLICATE"
+        : matches[0].type === type
+          ? "OK"
+          : "TYPE";
+    note(`${label}_${status}`);
+  }
+  const other = rows.filter((b) => !expected.has(b?.name));
+  note(`EXTRA_${count(other.length)}`);
+  const kinds = new Map([
+    ["durable_object_namespace", "DO"],
+    ["plain_text", "PLAIN"],
+    ["secret_text", "SECRET"],
+    ["assets", "ASSETS"],
+  ]);
+  for (const kind of new Set(other.map((b) => kinds.get(b?.type) ?? "OTHER")))
+    note(`EXTRA_TYPE_${kind}`);
+  const objects = rows.filter((b) => b?.type === "durable_object_namespace");
+  note(`DO_COUNT_${count(objects.length)}`);
+  const binding = one(objects);
+  if (binding) {
+    note(
+      binding.class_name === "Household"
+        ? "DO_CLASS_MATCH"
+        : "DO_CLASS_UNKNOWN",
+    );
+    // Distinguish absent legacy fields from explicit cross-Worker references.
+    const field = (value) =>
+      value === undefined
+        ? "ABSENT"
+        : value === null
+          ? "NULL"
+          : value === ""
+            ? "EMPTY"
+            : "UNVERIFIED";
+    note(
+      binding.script_name === "photo-backup"
+        ? "DO_SCRIPT_SELF"
+        : `DO_SCRIPT_${field(binding.script_name)}`,
+    );
+    note(
+      binding.environment === "production"
+        ? "DO_ENV_PRODUCTION"
+        : `DO_ENV_${field(binding.environment)}`,
+    );
+    note(`DO_DISPATCH_${field(binding.dispatch_namespace)}`);
+    note(
+      hex(binding.namespace_id, 32)
+        ? "DO_NAMESPACE_PRESENT"
+        : `DO_NAMESPACE_${field(binding.namespace_id)}`,
+    );
+  }
+  const exports = version.exports;
+  if (!exports || typeof exports !== "object" || Array.isArray(exports))
+    note("EXPORTS_UNAVAILABLE");
+  else {
+    const live = Object.values(exports).filter(
+      (e) => e?.type === "durable-object",
+    );
+    note(`DO_EXPORTS_${count(live.length)}`);
+    const entry = exports.Household;
+    if (entry?.type !== "durable-object") note("HOUSEHOLD_EXPORT_ABSENT");
+    else if (![undefined, "created"].includes(entry.state))
+      note("HOUSEHOLD_EXPORT_STATE");
+    else
+      note(
+        entry.storage === "sqlite"
+          ? "HOUSEHOLD_SQLITE"
+          : entry.storage === "legacy-kv"
+            ? "HOUSEHOLD_LEGACY_KV"
+            : "HOUSEHOLD_STORAGE_UNKNOWN",
+      );
+  }
+  const migration = version.migrations;
+  if (migration == null) note("MIGRATIONS_UNAVAILABLE");
+  else {
+    const step = { new_sqlite_classes: ["Household"] };
+    const exact =
+      equal(migration, { new_tag: "v1", ...step }) ||
+      equal(migration, { new_tag: "v1", steps: [step] });
+    note(exact ? "MIGRATIONS_SQLITE_V1" : "MIGRATIONS_OTHER");
+  }
+}
 function predatesAudit(value) {
   return (
     typeof value === "string" &&
@@ -265,6 +380,8 @@ export async function activeVersion(get, progress = {}, receipt) {
       !version.bindings.some((b) => b?.type === "assets" && b.name === "ASSETS")
     )
       failures.push("PLACEHOLDER_ASSETS");
+    if (failures.length && progress.note)
+      describePlaceholder(version, (code) => progress.note(`DIAG_${code}`));
     progress.pending = failures;
   } else {
     if (failures.length) progress.stage = failures.join(",");
