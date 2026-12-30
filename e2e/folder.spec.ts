@@ -72,7 +72,7 @@ test("large selections keep a bounded page and do not open file bodies", async (
 }) => {
   await page.goto("/");
   await expect(page.locator("#folder")).toBeEnabled();
-  const measure = await page.evaluate(() => {
+  const measure = await page.evaluate(async () => {
     const input = document.querySelector<HTMLInputElement>("#directory");
     if (!input) throw Error();
     const data = new DataTransfer();
@@ -91,9 +91,13 @@ test("large selections keep a bounded page and do not open file bodies", async (
     }
     const start = performance.now();
     input.dispatchEvent(new Event("change"));
+    const early = document.querySelector("#scanning")?.textContent;
+    while (!document.querySelector("#candidates label"))
+      await new Promise((resolve) => setTimeout(resolve, 10));
     const rows = document.querySelectorAll("#candidates label").length;
     const width = document.documentElement.scrollWidth;
     return {
+      early,
       ms: performance.now() - start,
       rows,
       reads,
@@ -101,6 +105,7 @@ test("large selections keep a bounded page and do not open file bodies", async (
     };
   });
   console.log("folder selection", measure);
+  expect(measure.early).toContain("0 / 5000件");
   expect(measure).toMatchObject({ rows: 50, reads: 0, overflow: false });
   await expect(page.locator("#total")).toHaveText("5000件 ・ 5.1 MB");
   await page.locator("#candidates input").first().uncheck();
