@@ -78,6 +78,10 @@ function setup(ctx) {
       "a".repeat(32),
     ]),
   );
+  env.PHOTO_BACKUP_SQLITE_PIN = sqliteConfirmation(
+    env.PHOTO_BACKUP_PIN,
+    "a".repeat(32),
+  );
   const trust = {
     hostHash: hash("shared-shopping-list.example.workers.dev"),
     policyTag: hash(
@@ -144,17 +148,6 @@ function setup(ctx) {
     const prefix = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/`;
     const result = new Map([
       ["workers/workers/photo-backup", w],
-      [
-        "workers/durable_objects/namespaces?page=1&per_page=20",
-        [
-          {
-            id: "a".repeat(32),
-            script: "photo-backup",
-            class: "Household",
-            use_sqlite: true,
-          },
-        ],
-      ],
       ["access/apps?page=1&per_page=50", [app]],
       [`access/apps/${app.id}`, app],
       ["workers/workers/photo-backup/versions/latest", version],
@@ -224,7 +217,7 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
   dashboard(state);
   const { env, app, dir, request, authorize, calls, publish } = state;
   await authorize();
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 8);
   const expected = env.ACCESS_ALLOWED_EMAILS_JSON;
   env.ACCESS_ALLOWED_EMAILS_JSON = JSON.stringify(
     JSON.parse(expected).reverse(),
@@ -256,7 +249,7 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
     request,
   );
   assert.equal(existsSync(path), false);
-  assert.equal(calls.length, 21);
+  assert.equal(calls.length, 20);
 });
 test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   const { w, env, app, secrets, request, t, audit } = setup(ctx);
@@ -362,7 +355,7 @@ test("only a manual initial audit with publishing off can produce a digest, neve
   const candidate = await audit(initial, request);
   assert.deepEqual(candidate, { pin: env.PHOTO_BACKUP_PIN });
   assert.match(candidate.pin, /^[a-f0-9]{64}$/);
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 8);
   for (const [obj, key, value] of [
     [app.policies[0], "id", crypto.randomUUID()],
     [app, "allowed_idps", [crypto.randomUUID()]],
@@ -611,7 +604,7 @@ test("audit failures expose only a local stage and bounded API category", async 
   assert.deepEqual(await audit(initial, request), {
     pin: env.PHOTO_BACKUP_PIN,
   });
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 8);
 });
 test("only the single active version qualifies", async (ctx) => {
   const { env, version, deployment, audit, request } = setup(ctx);
@@ -1005,7 +998,7 @@ test("the pinned legacy namespace must match on owner audit and protected push",
   const initial = ownerAudit(env);
   const result = await audit(initial, request);
   assert.deepEqual(Object.keys(result), ["pin"]);
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 8);
   assert.equal(result.pin, env.PHOTO_BACKUP_PIN);
   const pinned = {
     ...initial,
@@ -1085,94 +1078,53 @@ test("existing app deployments omit migrations and require the same namespace be
     assert.equal(ran, change !== "before");
   }
 });
-test("only the scoped read audit can attest one pinned SQLite namespace", async (ctx) => {
+function sqliteConfirmation(pin, namespace) {
+  return hash(`["sqlite-confirmation-v1","${pin}","${namespace}"]`);
+}
+test("only the owner-confirmed namespace and current PIN qualify without account-wide requests", async (ctx) => {
   const state = setup(ctx);
   dashboard(state);
-  const { env, request, audit } = state;
-  const target = {
-    id: "a".repeat(32),
-    script: "photo-backup",
-    class: "Household",
-    use_sqlite: true,
-  };
-  const other = (i) => ({
-    id: i.toString(16).padStart(32, "0"),
-    script: "unrelated",
-    class: "Other",
-    use_sqlite: false,
-  });
-  let reads;
-  function run(page) {
-    reads = 0;
-    return audit(env, (url, opt) => {
-      if (!url.includes("/durable_objects/")) return request(url, opt);
-      reads++;
-      assert.ok(url.endsWith(`/namespaces?page=${reads}&per_page=20`));
-      assert.equal(
-        opt.headers.Authorization,
-        `Bearer ${env.CLOUDFLARE_READ_TOKEN}`,
-      );
-      const data = page(reads);
-      return data instanceof Response
-        ? data
-        : Response.json({ success: true, ...data });
-    });
-  }
-  const full = Array.from({ length: 20 }, (_, i) => other(i));
-  const twoPages = (page, last = target) => ({
-    result: page === 1 ? full : [last],
-    result_info: {
-      page,
-      per_page: 20,
-      total_count: 21,
-      total_pages: 2,
-      count: page === 1 ? 20 : 1,
-    },
-  });
-  assert.ok((await run(twoPages)).scope);
-  assert.equal(reads, 2);
-  assert.ok(
-    (await run((page) => ({ result: page === 1 ? [target] : [] }))).scope,
+  const { env, request, audit, authorize, publish, calls } = state;
+  const pin = env.PHOTO_BACKUP_PIN;
+  const candidate = await audit(
+    { ...ownerAudit(env), PHOTO_BACKUP_SQLITE_PIN: undefined },
+    request,
   );
-  assert.equal(reads, 2);
-  for (const patch of [
-    { use_sqlite: false },
-    { use_sqlite: undefined },
-    { use_sqlite: "true" },
-    { id: "b".repeat(32) },
-    { script: "unknown" },
-    { class: "Other" },
-  ])
+  assert.deepEqual(candidate, { pin });
+  await authorize();
+  for (const value of [
+    undefined,
+    "",
+    true,
+    hash("wrong"),
+    sqliteConfirmation(pin, "b".repeat(32)),
+    sqliteConfirmation(hash("other"), "a".repeat(32)),
+    `${env.PHOTO_BACKUP_SQLITE_PIN} `,
+  ]) {
+    const bad = { ...env, PHOTO_BACKUP_SQLITE_PIN: value };
+    for (const mode of [
+      {},
+      { GITHUB_EVENT_NAME: "schedule" },
+      { ...ownerAudit(bad), PIN_CANDIDATE: "false", PHOTO_BACKUP_PIN: pin },
+    ]) {
+      calls.length = 0;
+      await assert.rejects(audit({ ...bad, ...mode }, request), {
+        code: "SQLITE_PIN",
+      });
+      assert.equal(calls.length, 5);
+    }
+    let ran = false;
     await assert.rejects(
-      run(() => ({
-        result: [{ ...target, ...patch }],
-        result_info: { total_count: 1 },
-      })),
+      publish(
+        bad,
+        () => {
+          ran = true;
+        },
+        request,
+      ),
     );
-  for (const bad of [
-    { result: [] },
-    { result: [null] },
-    { result: [target, target] },
-    { result: [other(1)], result_info: { total_count: 1 } },
-    { result: [target, { ...target, id: "b".repeat(32) }] },
-    { result: [target], result_info: { page: 2 } },
-    { result: [target], result_info: { total_count: 2 } },
-    { result: [target], result_info: { count: 0 } },
-    { result: [target], result_info: { total_count: 1, total_pages: 2 } },
-    { result: [target], result_info: { cursor: "private" } },
-  ])
-    await assert.rejects(run(() => bad));
-  await assert.rejects(
-    run((page) =>
-      page === 1 ? twoPages(page) : new Response("private", { status: 403 }),
-    ),
-    { code: "NAMESPACE_LIST_FORBIDDEN" },
-  );
-  await assert.rejects(
-    run((page) => ({ result: [page === 1 ? target : other(page)] })),
-    { code: "NAMESPACE_LIMIT" },
-  );
-  assert.equal(reads, 5);
+    assert.equal(ran, false);
+  }
 });
 test("missing B2 inheritance or invalid member input prevents Wrangler invocation", async (ctx) => {
   for (const field of [

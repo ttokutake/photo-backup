@@ -17,7 +17,7 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 1. Zero Trust → Access controls → Applications で写真用アプリを開き、宛先が photo-backup、共通 Allow ポリシー1件、Google のみで自動転送有効、アプリのセッション期間が168時間、Preview URLs が無効であることを確認する。共通ポリシー自体の条件・期間は検査しない。
 2. 設定変更の承認後、本人の GitHub CLI にログイン済みの Windows PowerShell で下のブロック全体を一度だけ実行する。Worker のホスト名とアプリ ID は自動取得する。バケット名は既存の所有者名とリポジトリ名をハイフンで結び、リージョンは us-west-004 を使う。共有買い物リストから同一アカウント ID を取得する。トークンの再入力は不要。
-3. 完了後、所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。チェックを外してもう一度手動監査する。どちらも配信しない。
+3. 完了後、所有者が Actions → Production Access audit → Run workflow で main と `pin_candidate` を選ぶ。成功した実行の inspect にある `PHOTO_BACKUP_PIN=` の右側（64桁の小文字16進数）だけを同名の Repository variable に保存する。下記の SQLite 確認値も登録してからチェックを外してもう一度手動監査する。どちらも配信しない。
 4. 配信前に下記の `ACCESS_ALLOWED_EMAILS_JSON` を登録する。監査に会員一覧の権限は不要。
 
 `PHOTO_BACKUP_MODE` と `PHOTO_BACKUP_PIN` は初回登録前に未設定にしておく。`PHOTO_BACKUP_TARGET` は両環境の **Environment secret** に同じ値を保存する。公開ログに実値を出さないため Repository variable や手動実行の入力欄には入れない。途中で停止したら同じウィンドウを保ち、登録状況を確認する。片方だけ成功した場合は同じ `$target` で未登録の環境だけ再試行し、世代を作り直さない。
@@ -31,7 +31,7 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
   if ($LASTEXITCODE -ne 0 -or !$account -or $account -cnotmatch '^[0-9a-f]{32}$') { throw 'Account ID' }
   $names = @(gh api "repos/$repo/actions/variables" --paginate --jq '.variables[].name')
   if ($LASTEXITCODE -ne 0) { throw 'Repository variables' }
-  foreach ($name in 'PHOTO_BACKUP_MODE','PHOTO_BACKUP_PIN','PHOTO_BACKUP_TARGET') {
+  foreach ($name in 'PHOTO_BACKUP_MODE','PHOTO_BACKUP_PIN','PHOTO_BACKUP_SQLITE_PIN','PHOTO_BACKUP_TARGET') {
     if ($names -contains $name) { throw "Already set: $name" }
   }
   $environments = 'cloudflare-read','cloudflare-production'
@@ -67,13 +67,19 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
 
 監査では Worker メタデータから HTTPS の正規ホストを取得し、厳密な写真用の名前と既知のサブドメインを検証する。既に登録済みの host があれば引き続き照合する。配信直前にも対象 Worker の Editor 権限でメタデータを取得し、監査した同一 Worker ID とホストの一致を確認する。ホスト名はジョブ出力に含めない。
 
-初回も上記を照合し、アカウント、ホスト、Worker ID、アプリ ID、AUD、ポリシー ID、IdP ID、既存のローカル DO がある場合はクラス・移行タグ・名前空間 ID の組全体の SHA-256 だけを候補として表示する。監査用の権限で GitHub 設定を書き換えない。固定後は値の不一致、未登録、両環境の設定差異で配信を止める。候補は配信の承認には使えない。
+初回も上記を照合し、アカウント、ホスト、Worker ID、アプリ ID、AUD、ポリシー ID、IdP ID、既存のローカル DO のクラス・移行タグ・名前空間 ID の組全体の SHA-256 だけを候補として表示する。監査用の権限で GitHub 設定を書き換えない。固定後は値の不一致、未登録、両環境の設定差異で配信を止める。候補は配信の承認には使えない。
 
 Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には登録しない。監査は最新バージョンの両方の名前と型（`secret_text`）を確認し、そのバージョンだけがトラフィックの100%を受けていることを照合する。未配信の新版がある場合や段階配信中は停止する。B2 への疎通や鍵の有効性は判定しない。
 
 初回置き換え前の旧版は、バージョン作成と稼働中のデプロイがともに監査実行 52742513690 の開始時刻（2026-12-30 11:41:09 UTC）より前で、タグ `v1`、exports と migrations の詳細なし、バインディングが B2 の両 Secret・`ASSETS`・ローカル `HOUSEHOLD`（クラス `Household`）の4件だけの場合に限る。再アップロードやロールバックで作られた新しいデプロイは対象外。時刻は更新しない。
 
-既存 PIN を維持し、配信 OFF のまま所有者が main の Production Access audit を `pin_candidate=false` で実行する。個別 Worker の読み取りトークンで名前空間一覧を20件ずつ最大5ページ確認する。固定した名前空間 ID と `photo-backup`・`Household` が同じ1件を指し、`use_sqlite` が真であることを必須とする。403、重複、ページ不足、確認不能なら停止する。配信時も同じ照合を行う。応答や ID はログに出さず、オブジェクトの一覧や内容にはアクセスしない。保存方式の確認では既存データの有無は分からない。旧版の目録を開いたり移行したりしない。
+### SQLite の確認
+
+配信 OFF のまま、所有者が Cloudflare Dashboard → Durable Objects → `photo-backup` の `Household` → Metrics で、個別オブジェクトの絞り込みを外し、[SQLite 専用の「合計ストレージ」グラフ](https://developers.cloudflare.com/changelog/post/2026-07-20-durable-objects-total-storage-metrics/)を確認する。表示が確認できない場合は停止する。0 B でも既存データがないとは保証できない。旧目録を開いたり移行したりしない。
+
+この画面の URL にある名前空間 ID（小文字16進32桁）を `namespaceID`、登録済みの PIN を `PHOTO_BACKUP_PIN` として、手元で `SHA256(UTF8(JSON.stringify(["sqlite-confirmation-v1", PHOTO_BACKUP_PIN, namespaceID])))` を計算する。小文字16進64桁の結果だけを Repository variable `PHOTO_BACKUP_SQLITE_PIN` に保存する。ID をログや Actions 入力に残さない。
+
+[名前空間の保存方式は作成後に変更できない](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)。既存 PIN を維持し、所有者が main の Production Access audit を `pin_candidate=false` で実行する。通常監査と配信直前に稼働版の名前空間 ID と PIN から確認値を再計算する。値の欠落・変更・不一致で停止し、自動再登録しない。名前空間一覧 API は呼ばない。PIN や名前空間の変更時は配信を止め、旧データの保全と本人による再確認を要する。
 
 リポジトリの `v1` 定義は維持する。既存の名前空間を再利用する配信用の一時設定には移行命令を含めない。配信前後とも同じ名前空間を必須とし、`secrets.required` で B2 の両 Secret の継承と会員 Secret の設定を要求する。欠落時は停止する。
 
