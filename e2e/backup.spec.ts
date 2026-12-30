@@ -119,6 +119,9 @@ test("a paused video resumes at the first missing part after reselection", async
   });
   const { id } = await (await finish).json();
   expect(parts).toEqual([0, 1, 1]);
+  expect(
+    readFileSync(`.seed/${id}.mp4.trace`, "utf8").trim().split("\n"),
+  ).toEqual(["create", "PUT", "PUT", "complete", "HEAD"]);
   const saved = await request.get(`/api/media/${id}/download`, { headers });
   expect((await saved.body()).equals(data)).toBe(true);
   const range = await request.get(`/api/media/${id}/original`, {
@@ -352,6 +355,9 @@ test("signed retries, ambiguous completion and abort preserve private originals"
   expect(trace()).toEqual([
     "create",
     "PUT",
+    "list",
+    "PUT",
+    "list",
     "PUT",
     "PUT",
     "complete",

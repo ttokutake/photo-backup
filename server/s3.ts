@@ -1,4 +1,4 @@
-import { hash } from "../shared/backup";
+import { block, hash, maxFile } from "../shared/backup";
 
 export type StorageEnv = {
   B2_BUCKET: string;
@@ -26,6 +26,7 @@ type Operation = {
   method: "GET" | "HEAD" | "PUT" | "POST" | "DELETE";
   uploadId?: string;
   part?: number;
+  marker?: number;
   range?: string;
   body?: ArrayBuffer | string;
   verifiedHash?: string;
@@ -60,11 +61,24 @@ export async function s3(env: StorageEnv, file: string, op: Operation) {
     (!uploadId || !Number.isInteger(part) || part < 1 || part > 10000)
   )
     throw Error("invalid part");
-  const query = uploadId
-    ? `${part ? `partNumber=${part}&` : ""}uploadId=${encode(uploadId)}`
-    : method === "POST"
-      ? "uploads="
-      : "";
+  const marker = op.marker;
+  if (
+    marker !== undefined &&
+    (method !== "GET" ||
+      !uploadId ||
+      !Number.isInteger(marker) ||
+      marker < 0 ||
+      marker >= Math.ceil(maxFile / block))
+  )
+    throw Error("invalid marker");
+  const query =
+    marker !== undefined
+      ? `max-parts=1000&${marker ? `part-number-marker=${marker}&` : ""}uploadId=${encode(uploadId as string)}`
+      : uploadId
+        ? `${part ? `partNumber=${part}&` : ""}uploadId=${encode(uploadId)}`
+        : method === "POST"
+          ? "uploads="
+          : "";
   const host = env.OBJECTS ? "mock.invalid" : `s3.${region}.backblazeb2.com`;
   const path = `/${bucket}/photo-backup/v1/${file}`;
   const date = new Date().toISOString().replace(/[-:]|\.\d{3}/g, "");
@@ -130,4 +144,79 @@ export async function present(
   )
     throw Error("unverified object");
   return true;
+}
+
+// ListParts is consulted only after an ambiguous UploadPart response.
+// Never infer a content digest from an opaque ETag or publish a partial page.
+function field(xml: string, name: string) {
+  const pair = xml.split(`<${name}>`);
+  if (pair.length !== 2) throw Error("missing or duplicate field");
+  const end = pair[1].indexOf(`</${name}>`);
+  if (end < 0 || pair[1].slice(0, end).includes("<"))
+    throw Error("invalid field");
+  return pair[1]
+    .slice(0, end)
+    .trim()
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#34;", '"');
+}
+
+export async function checkParts(
+  env: StorageEnv,
+  file: string,
+  uploadId: string,
+  confirmed: readonly string[],
+  lastSize: number,
+) {
+  const target = confirmed.length + 1;
+  if (target > Math.ceil(maxFile / block) || lastSize < 1 || lastSize > block)
+    throw Error("invalid manifest");
+  let marker = 0;
+  for (let page = 0; page < 4; page++) {
+    const res = await s3(env, file, { method: "GET", uploadId, marker });
+    if (res.status !== 200) throw Error("parts unavailable");
+    const xml = (await res.text()).trim();
+    if (
+      !/^(?:<\?xml[^>]*>\s*)?<ListPartsResult(?:\s[^>]*)?>/.test(xml) ||
+      !xml.endsWith("</ListPartsResult>") ||
+      field(xml, "Bucket") !== env.B2_BUCKET ||
+      field(xml, "Key") !== `photo-backup/v1/${file}` ||
+      field(xml, "UploadId") !== uploadId ||
+      field(xml, "PartNumberMarker") !== String(marker)
+    )
+      throw Error("unexpected parts");
+    const parts = xml.split("<Part>").slice(1);
+    if (parts.length > 1000 || parts.length !== xml.split("</Part>").length - 1)
+      throw Error("bad part count");
+    let seen = marker;
+    for (const item of parts) {
+      const end = item.indexOf("</Part>");
+      if (end < 0) throw Error("incomplete part");
+      const part = item.slice(0, end);
+      const tag = field(part, "ETag");
+      seen++;
+      if (
+        seen > target ||
+        field(part, "PartNumber") !== String(seen) ||
+        field(part, "Size") !== String(seen === target ? lastSize : block) ||
+        !/^"[a-zA-Z0-9-]+"$/.test(tag) ||
+        (seen < target && confirmed[seen - 1] !== tag)
+      )
+        throw Error("part mismatch");
+    }
+    const more = field(xml, "IsTruncated");
+    if (more === "false") {
+      if (seen < confirmed.length) throw Error("missing confirmed part");
+      return;
+    }
+    if (
+      more !== "true" ||
+      seen <= marker ||
+      seen >= target ||
+      field(xml, "NextPartNumberMarker") !== String(seen)
+    )
+      throw Error("bad marker");
+    marker = seen;
+  }
+  throw Error("too many pages");
 }

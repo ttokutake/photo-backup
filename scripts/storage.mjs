@@ -7,7 +7,14 @@ import {
   mkdirSync,
   statSync,
 } from "node:fs";
-import { link, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import {
+  link,
+  readdir,
+  readFile,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
@@ -32,7 +39,10 @@ export function storage(directory) {
       return fail();
     const path = `${directory}/${key}`;
     const query = url.searchParams;
-    if (request.method === "GET" || request.method === "HEAD") {
+    if (
+      !query.has("uploadId") &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
       if (!existsSync(path)) return new Response(null, { status: 404 });
       const size = statSync(path).size;
       const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range"));
@@ -68,6 +78,20 @@ export function storage(directory) {
       return new Response("<Error><Code>NoSuchUpload</Code></Error>", {
         status: 404,
       });
+    if (upload && request.method === "GET") {
+      const marker = Number(query.get("part-number-marker") ?? 0);
+      const numbers = (await readdir(folder))
+        .map(Number)
+        .filter((n) => n > marker)
+        .sort((a, b) => a - b);
+      const page = numbers.slice(0, 1000);
+      let xml = `<ListPartsResult><Bucket>local-fixtures</Bucket><Key>photo-backup/v1/${key}</Key><UploadId>${upload}</UploadId><PartNumberMarker>${marker}</PartNumberMarker><NextPartNumberMarker>${page.at(-1) ?? marker}</NextPartNumberMarker><IsTruncated>${numbers.length > page.length}</IsTruncated>`;
+      for (const n of page) {
+        const data = await readFile(`${folder}/${n}`);
+        xml += `<Part><PartNumber>${n}</PartNumber><Size>${data.length}</Size><ETag>${tag(data)}</ETag></Part>`;
+      }
+      return new Response(`${xml}</ListPartsResult>`);
+    }
     if (upload && request.method === "DELETE") {
       await rm(folder, { recursive: true });
       return new Response(null, { status: 204 });

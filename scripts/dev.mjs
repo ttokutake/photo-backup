@@ -36,11 +36,14 @@ async function object(request) {
       ? readFileSync(`${path}.fault`, "utf8")
       : "";
     const op =
-      request.method === "POST"
-        ? new URL(request.url).searchParams.has("uploadId")
-          ? "complete"
-          : "create"
-        : request.method;
+      request.method === "GET" &&
+      new URL(request.url).searchParams.has("uploadId")
+        ? "list"
+        : request.method === "POST"
+          ? new URL(request.url).searchParams.has("uploadId")
+            ? "complete"
+            : "create"
+          : request.method;
     appendFileSync(`${path}.trace`, `${op}\n`);
     if (fault === "reject" && op === "complete")
       return new Response("<Error><Code>InvalidPart</Code></Error>");
@@ -50,7 +53,7 @@ async function object(request) {
       result.headers.set("x-amz-meta-identity", "other");
     if (fault === "short" && op === "HEAD")
       result.headers.set("content-length", "1");
-    if (request.method === "GET")
+    if (op === "GET")
       appendFileSync(
         ".seed/reads",
         `${result.headers.get("Content-Length")}\n`,

@@ -44,7 +44,7 @@ flowchart TD
 3. PUT /api/uploads/{id}/{0始まりの番号} で長さ・順序・ハッシュを再検証する。1区間までなら PutObject。複数なら CreateMultipartUpload、1始まりの UploadPart を使い、返された ETag と進捗を保存する。同時書き込みは1項目1件、世帯で最大2件。異なる内容で確定済みの原本を置き換えない。
 4. PUT /api/uploads/{id}/finish で端末生成の小さな JPEG を任意で送り、複数区間なら CompleteMultipartUpload を行う。成功時のみ ready にして公開し、予約を実容量に置き換える。再試行時は完了状態を先に読む。共有変更は所有者による PUT / DELETE /api/media/{id}/share に限る。DELETE は共有先を消すだけで、原本は保持する。
 5. server/s3.ts は Web Crypto で AWS Signature V4 を生成する。8 MiB の区間は照合済みの SHA-256 を署名にも使う。Range、保存メタデータ、ホストを署名に含め、リダイレクトは追わない。開発時は起動ごとの乱数とローカルの OBJECTS バインディングを使い、scripts/signature.mjs が Node の実装で各署名と本文を検証する。scripts/storage.mjs がファイルで S3 の応答を模擬する。
-6. 応答を失った区間は同じ uploadId と番号に検証済みの同じ内容だけを再送する。未確認の ETag は採用しない。単一 PUT の不明時と multipart 完了時は HEAD で長さと予約 ID・内容識別子を照合する。HTTP 200 に XML エラーが含まれる場合も照合なしに公開しない。GET のメタデータにも同じ識別子を要求する。HEAD は全バイトの再検証を代替しない。
+6. 分割送信の応答が不明になった場合だけ ListParts を使う。1ページ最大1,000件で、IsTruncated が true なら NextPartNumberMarker を part-number-marker に指定する。1,000区間なら1回、1,001〜1,789区間なら通常2回。無限ループ防止のため4ページで打ち切る。バケット、キー、uploadId、連番、サイズ、確定済みの ETag とマーカーの進行を照合する。途中で応答を失った場合や不一致時は進捗を確定せず、次回は先頭から照合する。未確認の ETag は内容一致の根拠にせず、同じ番号に検証済みの同じ内容だけを1回再送する。正常な送信や端末側だけの中断・再開では ListParts は0回。単一 PUT の不明時と multipart 完了時は HEAD で長さと予約 ID・内容識別子を照合する。HTTP 200 に XML エラーが含まれる場合も照合なしに公開しない。GET のメタデータにも同じ識別子を要求する。HEAD は全バイトの再検証を代替しない。
 7. DELETE /api/uploads/{id}/abort は所有者の未完了 multipart に限定する。完了要求後は拒否する。取消成功または NoSuchUpload を得て HEAD で完成品が存在しないと確認したときだけ予約を解放する。通常の一時停止では呼ばない。開始応答を失った孤立区間の回収は B2 の未完了分だけのライフサイクルに委ねる。期限切れの予約の自動照合は未実装。
 
 ## 復旧時の共有
@@ -56,7 +56,7 @@ flowchart TD
 ## 本番 B2 接続案（未設定）
 
 - US West の専用バケットを Private にし、完成原本の版を保持する。バケットに表示される S3 エンドポイントと正確なリージョンを使う。リージョン名を地名から推測しない。HTTPS と Signature V4 でサーバーから署名する。
-- 標準アプリケーションキーを専用バケットと専用プレフィックスに制限する。GetObject・HeadObject に readFiles、PutObject・CreateMultipartUpload・UploadPart・CompleteMultipartUpload・AbortMultipartUpload に writeFiles。ListParts は使わない。能力指定が必要なら b2_create_key を所有者側で使う。バケット列挙、他のオブジェクト列挙、deleteFiles、バケット変更は不要。writeFiles だけでも名前による削除が可能なので、アダプタは許可した操作だけを実装し、任意の URL や DeleteObject を受け付けない。
+- 標準アプリケーションキーを専用バケットと専用プレフィックスに制限する。GetObject・HeadObject に readFiles、PutObject・CreateMultipartUpload・UploadPart・ListParts・CompleteMultipartUpload・AbortMultipartUpload に writeFiles。能力指定が必要なら b2_create_key を所有者側で使う。バケット列挙、他のオブジェクト列挙、deleteFiles、バケット変更は不要。writeFiles だけでも名前による削除が可能なので、アダプタは許可した操作だけを実装し、任意の URL や DeleteObject を受け付けない。
 - Worker Secrets に B2_KEY_ID と B2_APPLICATION_KEY を本人が直接登録する。設定値 B2_BUCKET は小文字英数字とハイフンで6〜50文字、B2_REGION は管理画面にある us-west- と3桁の番号。接続先はこのリージョンから組み立てる。キーのファイル名プレフィックスは末尾のスラッシュ込みで `photo-backup/v1/` に固定。ブラウザーは同一オリジンの Worker だけを利用し、B2 のブラウザー向け CORS 許可は追加しない。Access の許可対象は夫婦2人に限定し、audience と本人の対応を検証する。
 - 本番の再開期限は開始から7日を仮案とする。必要な場合のみ未完了の multipart を開始から14日後に取り消すルールを専用範囲に設定する。完了済み原本の非表示・期限削除は設定しない。予約の解放は取消確認後に行う。ローカル段階では期限による削除を行わない。
 

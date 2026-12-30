@@ -11,7 +11,7 @@ import { contentId, fits, matchesHeader, valid } from "./backup";
 import { initialize } from "./db/schema";
 import { describeMedia, type Entry } from "./library";
 
-import { present, type StorageEnv, s3 } from "./s3";
+import { checkParts, present, type StorageEnv, s3 } from "./s3";
 
 type Bindings = StorageEnv & { SEED?: string };
 type Upload = {
@@ -19,6 +19,7 @@ type Upload = {
   tags: string[];
   uploadId?: string;
   putting?: boolean;
+  reconcile?: boolean;
   completing?: boolean;
   thumbnail?: number;
   aborting?: boolean;
@@ -278,17 +279,52 @@ export class Household extends DurableObject<Bindings> {
           state.putting = true;
           save();
         }
-        const result = await s3(this.env, file, {
-          method: "PUT",
-          body: bytes,
-          verifiedHash: state.hashes[next],
-          identity: multiple ? undefined : identity,
-          uploadId: state.uploadId,
-          part: multiple ? next + 1 : undefined,
-        });
-        const tag = result.headers.get("etag");
-        if (result.status !== 200 || !tag || !/^"[a-zA-Z0-9-]+"$/.test(tag))
-          return empty(502);
+        const put = () =>
+          s3(this.env, file, {
+            method: "PUT",
+            body: bytes,
+            verifiedHash: state.hashes[next],
+            identity: multiple ? undefined : identity,
+            uploadId: state.uploadId,
+            part: multiple ? next + 1 : undefined,
+          });
+        if (state.reconcile && state.uploadId)
+          await checkParts(
+            this.env,
+            file,
+            state.uploadId,
+            state.tags,
+            expected,
+          );
+        let result = await put().catch(() => null);
+        const accepted = (response: Response | null) =>
+          response?.status === 200 &&
+          /^"[a-zA-Z0-9-]+"$/.test(response.headers.get("etag") ?? "");
+        if (
+          multiple &&
+          state.uploadId &&
+          !accepted(result) &&
+          (!result ||
+            result.status >= 500 ||
+            result.status === 408 ||
+            result.status === 200)
+        ) {
+          state.reconcile = true;
+          save();
+          await result?.body?.cancel().catch(() => {});
+          await checkParts(
+            this.env,
+            file,
+            state.uploadId,
+            state.tags,
+            expected,
+          );
+          // Same verified bytes and slot. A listed ETag alone cannot prove the lost PUT.
+          result = await put();
+        }
+        const tag = result?.headers.get("etag");
+        if (!tag || !accepted(result)) return empty(502);
+        delete state.reconcile;
         state.tags.push(tag);
       } else state.tags.push("confirmed");
       save();
