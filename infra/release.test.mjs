@@ -28,6 +28,7 @@ function setup(ctx) {
     SHARE_EPOCH: id(),
   };
   const env = {
+    GITHUB_EVENT_NAME: "push",
     PHOTO_BACKUP_MODE: "publish",
     GITHUB_RUN_ID: "123",
     GITHUB_SHA: "b".repeat(40),
@@ -72,6 +73,9 @@ function setup(ctx) {
       app.aud,
       app.policies[0].id,
       app.allowed_idps[0],
+      "Household",
+      "v1",
+      "a".repeat(32),
     ]),
   );
   const trust = {
@@ -96,7 +100,19 @@ function setup(ctx) {
     name,
     type: "secret_text",
   }));
-  const version = { id: id(), bindings: secrets };
+  const version = {
+    id: id(),
+    migration_tag: "v1",
+    bindings: [
+      ...secrets,
+      {
+        name: "HOUSEHOLD",
+        class_name: "Household",
+        type: "durable_object_namespace",
+        namespace_id: "a".repeat(32),
+      },
+    ],
+  };
   const deployment = {
     versions: [{ version_id: version.id, percentage: 100 }],
   };
@@ -128,6 +144,17 @@ function setup(ctx) {
     const prefix = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/`;
     const result = new Map([
       ["workers/workers/photo-backup", w],
+      [
+        "workers/durable_objects/namespaces?page=1&per_page=20",
+        [
+          {
+            id: "a".repeat(32),
+            script: "photo-backup",
+            class: "Household",
+            use_sqlite: true,
+          },
+        ],
+      ],
       ["access/apps?page=1&per_page=50", [app]],
       [`access/apps/${app.id}`, app],
       ["workers/workers/photo-backup/versions/latest", version],
@@ -168,7 +195,7 @@ function setup(ctx) {
 function dashboard({ version, deployment }) {
   version.created_on = "2026-12-29T00:00:00.000Z";
   deployment.created_on = "2026-12-29T00:00:00.123456Z";
-  version.bindings.push({ name: "ASSETS", type: "assets" });
+  version.bindings.splice(2, 0, { name: "ASSETS", type: "assets" });
   version.assets = { config: {} };
 }
 function deploy({ version, deployment, secrets }) {
@@ -197,7 +224,7 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
   dashboard(state);
   const { env, app, dir, request, authorize, calls, publish } = state;
   await authorize();
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 9);
   const expected = env.ACCESS_ALLOWED_EMAILS_JSON;
   env.ACCESS_ALLOWED_EMAILS_JSON = JSON.stringify(
     JSON.parse(expected).reverse(),
@@ -216,6 +243,12 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
       const config = JSON.parse(readFileSync(join(dir, "wrangler.jsonc")));
       assert.equal(config.vars.AUD, `sha256:${hash(app.aud)}`);
       assert.equal(config.assets, undefined);
+      assert.deepEqual(config.secrets.required, [
+        "B2_KEY_ID",
+        "B2_APPLICATION_KEY",
+        "ACCESS_ALLOWED_EMAILS_JSON",
+      ]);
+      assert.equal(config.migrations, undefined);
       assert.equal(config.workers_dev, true);
       assert.equal(config.preview_urls, false);
       return deploy(state);
@@ -223,7 +256,7 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
     request,
   );
   assert.equal(existsSync(path), false);
-  assert.equal(calls.length, 20);
+  assert.equal(calls.length, 21);
 });
 test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   const { w, env, app, secrets, request, t, audit } = setup(ctx);
@@ -329,7 +362,7 @@ test("only a manual initial audit with publishing off can produce a digest, neve
   const candidate = await audit(initial, request);
   assert.deepEqual(candidate, { pin: env.PHOTO_BACKUP_PIN });
   assert.match(candidate.pin, /^[a-f0-9]{64}$/);
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 9);
   for (const [obj, key, value] of [
     [app.policies[0], "id", crypto.randomUUID()],
     [app, "allowed_idps", [crypto.randomUUID()]],
@@ -578,7 +611,7 @@ test("audit failures expose only a local stage and bounded API category", async 
   assert.deepEqual(await audit(initial, request), {
     pin: env.PHOTO_BACKUP_PIN,
   });
-  assert.equal(calls.length, 8);
+  assert.equal(calls.length, 9);
 });
 test("only the single active version qualifies", async (ctx) => {
   const { env, version, deployment, audit, request } = setup(ctx);
@@ -597,7 +630,7 @@ test("only the single active version qualifies", async (ctx) => {
     await assert.rejects(audit(env, request), { code: "ACTIVE_DEPLOYMENT" });
   }
   deployment.versions = [first];
-  const bindingsBefore = version.bindings;
+  const bindingsBefore = version.bindings.slice(0, 2);
   version.migration_tag = "v1";
   version.bindings = [
     ...bindingsBefore,
@@ -610,8 +643,7 @@ test("only the single active version qualifies", async (ctx) => {
     },
     { name: "AUD", type: "plain_text" },
   ];
-  await assert.rejects(audit(env, request), { code: "PIN" });
-  env.PHOTO_BACKUP_PIN = (await audit(ownerAudit(env), request)).pin;
+
   await audit(env, request);
   for (const [path, code] of [
     ["/versions/latest", "LATEST_VERSION_FORBIDDEN"],
@@ -630,6 +662,7 @@ test("only the single active version qualifies", async (ctx) => {
 test("diagnose simultaneous binding failures with only fixed codes and no extra requests", async (ctx) => {
   const { env, version, audit, request, calls } = setup(ctx);
   const [key, app] = version.bindings;
+  delete version.migration_tag;
   const member = { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" };
   const other = { name: "unknown", type: "plain_text" };
   const marker = crypto.randomUUID();
@@ -708,7 +741,7 @@ test("only the historical placeholder can pass the initial and pinned audits", a
     [version, "created_on", "2026-12-30T11:41:09Z"],
     [deployment, "created_on", "2027-01-01T00:00:00Z"],
     [deployment, "created_on", "invalid"],
-    [version, "migration_tag", "v1"],
+    [version, "migration_tag", "v2"],
     [version.bindings[2], "name", "other"],
     [version, "bindings", version.bindings.slice(1)],
     [
@@ -791,6 +824,7 @@ test("empty dashboard tags are distinct from applied migrations and never bypass
   const state = setup(ctx);
   dashboard(state);
   const { version, deployment, env, audit, request, calls } = state;
+  version.bindings.pop();
   const manual = {
     ...env,
     GITHUB_EVENT_NAME: "workflow_dispatch",
@@ -805,18 +839,18 @@ test("empty dashboard tags are distinct from applied migrations and never bypass
     version.migration_tag = tag;
     const notes = [];
     calls.length = 0;
-    assert.deepEqual(
-      await audit(
+    await assert.rejects(
+      audit(
         { ...manual, PIN_CANDIDATE: "true", PHOTO_BACKUP_PIN: "" },
         request,
         (c) => notes.push(c),
       ),
-      { pin: env.PHOTO_BACKUP_PIN },
+      { code: "HOUSEHOLD_NAMESPACE" },
     );
     assert.deepEqual(notes, [code]);
-    assert.equal(calls.length, 8);
-    assert.deepEqual(await audit(manual, request), {});
-    await state.authorize();
+    assert.equal(calls.length, 5);
+    await assert.rejects(audit(manual, request));
+    await assert.rejects(state.authorize());
   }
   for (const tag of ["v1", crypto.randomUUID(), " ", false, 0, [], {}]) {
     version.migration_tag = tag;
@@ -864,7 +898,7 @@ test("an existing SQLite export and v1 remain diagnostic only, without reading D
     class_name: "Household",
     namespace_id: "a".repeat(32),
   };
-  version.bindings.push(binding);
+  version.bindings[3] = binding;
   version.migration_tag = "v1";
   version.exports = {
     Household: { type: "durable-object", storage: "sqlite" },
@@ -956,7 +990,7 @@ function ownerAudit(env) {
     PIN_CANDIDATE: "true",
   };
 }
-test("only an offline owner audit may pin the exact legacy namespace, never produce a release receipt", async (ctx) => {
+test("the pinned legacy namespace must match on owner audit and protected push", async (ctx) => {
   const state = setup(ctx);
   dashboard(state);
   const { version, env, audit, request, deployment, calls } = state;
@@ -966,22 +1000,21 @@ test("only an offline owner audit may pin the exact legacy namespace, never prod
     class_name: "Household",
     namespace_id: "a".repeat(32),
   };
-  version.bindings.push(binding);
+  version.bindings[3] = binding;
   version.migration_tag = "v1";
   const initial = ownerAudit(env);
   const result = await audit(initial, request);
   assert.deepEqual(Object.keys(result), ["pin"]);
-  assert.equal(calls.length, 8);
-  assert.notEqual(result.pin, env.PHOTO_BACKUP_PIN);
+  assert.equal(calls.length, 9);
+  assert.equal(result.pin, env.PHOTO_BACKUP_PIN);
   const pinned = {
     ...initial,
     PIN_CANDIDATE: "false",
     PHOTO_BACKUP_PIN: result.pin,
   };
   assert.deepEqual(await audit(pinned, request), {});
-  await assert.rejects(
-    audit({ ...env, PHOTO_BACKUP_PIN: result.pin }, request),
-  );
+  await state.authorize();
+  assert.match(env.SCOPE, /^[a-f0-9]{64}$/);
   for (const patch of [
     { GITHUB_ACTOR: "other" },
     { PHOTO_BACKUP_MODE: "publish" },
@@ -1050,5 +1083,122 @@ test("existing app deployments omit migrations and require the same namespace be
     if (change === "none") await task;
     else await assert.rejects(task);
     assert.equal(ran, change !== "before");
+  }
+});
+test("only the scoped read audit can attest one pinned SQLite namespace", async (ctx) => {
+  const state = setup(ctx);
+  dashboard(state);
+  const { env, request, audit } = state;
+  const target = {
+    id: "a".repeat(32),
+    script: "photo-backup",
+    class: "Household",
+    use_sqlite: true,
+  };
+  const other = (i) => ({
+    id: i.toString(16).padStart(32, "0"),
+    script: "unrelated",
+    class: "Other",
+    use_sqlite: false,
+  });
+  let reads;
+  function run(page) {
+    reads = 0;
+    return audit(env, (url, opt) => {
+      if (!url.includes("/durable_objects/")) return request(url, opt);
+      reads++;
+      assert.ok(url.endsWith(`/namespaces?page=${reads}&per_page=20`));
+      assert.equal(
+        opt.headers.Authorization,
+        `Bearer ${env.CLOUDFLARE_READ_TOKEN}`,
+      );
+      const data = page(reads);
+      return data instanceof Response
+        ? data
+        : Response.json({ success: true, ...data });
+    });
+  }
+  const full = Array.from({ length: 20 }, (_, i) => other(i));
+  const twoPages = (page, last = target) => ({
+    result: page === 1 ? full : [last],
+    result_info: {
+      page,
+      per_page: 20,
+      total_count: 21,
+      total_pages: 2,
+      count: page === 1 ? 20 : 1,
+    },
+  });
+  assert.ok((await run(twoPages)).scope);
+  assert.equal(reads, 2);
+  assert.ok(
+    (await run((page) => ({ result: page === 1 ? [target] : [] }))).scope,
+  );
+  assert.equal(reads, 2);
+  for (const patch of [
+    { use_sqlite: false },
+    { use_sqlite: undefined },
+    { use_sqlite: "true" },
+    { id: "b".repeat(32) },
+    { script: "unknown" },
+    { class: "Other" },
+  ])
+    await assert.rejects(
+      run(() => ({
+        result: [{ ...target, ...patch }],
+        result_info: { total_count: 1 },
+      })),
+    );
+  for (const bad of [
+    { result: [] },
+    { result: [null] },
+    { result: [target, target] },
+    { result: [other(1)], result_info: { total_count: 1 } },
+    { result: [target, { ...target, id: "b".repeat(32) }] },
+    { result: [target], result_info: { page: 2 } },
+    { result: [target], result_info: { total_count: 2 } },
+    { result: [target], result_info: { count: 0 } },
+    { result: [target], result_info: { total_count: 1, total_pages: 2 } },
+    { result: [target], result_info: { cursor: "private" } },
+  ])
+    await assert.rejects(run(() => bad));
+  await assert.rejects(
+    run((page) =>
+      page === 1 ? twoPages(page) : new Response("private", { status: 403 }),
+    ),
+    { code: "NAMESPACE_LIST_FORBIDDEN" },
+  );
+  await assert.rejects(
+    run((page) => ({ result: [page === 1 ? target : other(page)] })),
+    { code: "NAMESPACE_LIMIT" },
+  );
+  assert.equal(reads, 5);
+});
+test("missing B2 inheritance or invalid member input prevents Wrangler invocation", async (ctx) => {
+  for (const field of [
+    "B2_KEY_ID",
+    "B2_APPLICATION_KEY",
+    "ACCESS_ALLOWED_EMAILS_JSON",
+  ]) {
+    const state = setup(ctx);
+    dashboard(state);
+    await state.authorize();
+    if (field === "ACCESS_ALLOWED_EMAILS_JSON")
+      delete state.env.ACCESS_ALLOWED_EMAILS_JSON;
+    else
+      state.version.bindings = state.version.bindings.filter(
+        (b) => b.name !== field,
+      );
+    let ran = false;
+    await assert.rejects(
+      state.publish(
+        state.env,
+        () => {
+          ran = true;
+        },
+        state.request,
+      ),
+    );
+    assert.equal(ran, false);
   }
 });

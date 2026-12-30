@@ -75,7 +75,8 @@ export async function publish(
   const dir = join(env.RUNNER_TEMP, "release");
   const emails = allowedEmails(env.ACCESS_ALLOWED_EMAILS_JSON);
   check(
-    env.PHOTO_BACKUP_MODE === "publish" &&
+    env.GITHUB_EVENT_NAME === "push" &&
+      env.PHOTO_BACKUP_MODE === "publish" &&
       emails &&
       token(env.CLOUDFLARE_API_TOKEN) &&
       manifest(dir, true) === env.MANIFEST,
@@ -105,6 +106,13 @@ export async function publish(
     const settings = {
       ...config(dir),
       workers_dev: true,
+      secrets: {
+        required: [
+          "B2_KEY_ID",
+          "B2_APPLICATION_KEY",
+          "ACCESS_ALLOWED_EMAILS_JSON",
+        ],
+      },
       vars: {
         B2_BUCKET,
         B2_REGION,
@@ -114,7 +122,8 @@ export async function publish(
     };
     // Existing namespaces must never receive a migration, even if the CLI
     // cannot retrieve the previous service tag.
-    if (active.namespace) delete settings.migrations;
+    check(active.namespace);
+    delete settings.migrations;
     writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify(settings));
     const result = execute(
       join(env.RUNNER_TEMP, "cli/node_modules/.bin/wrangler"),
@@ -166,10 +175,7 @@ export async function publish(
   }
   check(equal(await workerMetadata(get, t, trust), worker));
   const deployed = await activeVersion(get, {}, receipt);
-  check(
-    deployed.namespace &&
-      (!active.namespace || deployed.namespace === active.namespace),
-  );
+  check(deployed.namespace === active.namespace);
   await login(worker.host, request);
 }
 if (import.meta.main) {

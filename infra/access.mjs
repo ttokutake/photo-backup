@@ -361,6 +361,82 @@ function localHousehold(version) {
   )
     return binding.namespace_id;
 }
+// The account endpoint has no namespace-id filter. Use only the scoped
+// read credential. Keep only IDs during pagination to reject duplicates.
+async function verifySqlite(get, namespace, progress) {
+  const limit = 20;
+  const seen = new Set();
+  let matched = false;
+  let total;
+  for (let page = 1; page <= 5; page++) {
+    progress.stage = "NAMESPACE_LIST";
+    const { result: rows, result_info: info = {} } = await get(
+      `workers/durable_objects/namespaces?page=${page}&per_page=${limit}`,
+    );
+    progress.stage = "NAMESPACE_PAGE";
+    check(
+      Array.isArray(rows) &&
+        rows.length <= limit &&
+        info &&
+        typeof info === "object" &&
+        !Array.isArray(info) &&
+        Object.keys(info).every((key) =>
+          ["page", "per_page", "count", "total_count", "total_pages"].includes(
+            key,
+          ),
+        ) &&
+        (info.page === undefined || info.page === page) &&
+        (info.per_page === undefined || info.per_page === limit) &&
+        (info.count === undefined || info.count === rows.length),
+    );
+    if (page === 1) total = info.total_count;
+    check(
+      info.total_count === total &&
+        (total === undefined ||
+          (Number.isSafeInteger(total) && total > 0 && total <= limit * 5)),
+    );
+    if (info.total_pages !== undefined)
+      check(
+        total !== undefined && info.total_pages === Math.ceil(total / limit),
+      );
+    for (const row of rows) {
+      check(
+        hex(row?.id, 32) &&
+          !seen.has(row.id) &&
+          typeof row.script === "string" &&
+          row.script &&
+          typeof row.class === "string" &&
+          row.class,
+      );
+      seen.add(row.id);
+      if (
+        row.id === namespace ||
+        (row.script === "photo-backup" && row.class === "Household")
+      ) {
+        progress.stage = "NAMESPACE_IDENTITY";
+        check(
+          !matched &&
+            row.id === namespace &&
+            row.script === "photo-backup" &&
+            row.class === "Household",
+        );
+        progress.stage = "NAMESPACE_SQLITE";
+        check(row.use_sqlite === true);
+        matched = true;
+        progress.stage = "NAMESPACE_PAGE";
+      }
+    }
+    if (total !== undefined) check(seen.size <= total);
+    if (total === undefined ? rows.length === 0 : seen.size === total) {
+      progress.stage = "NAMESPACE_MISSING";
+      check(matched);
+      return;
+    }
+    check(total === undefined || rows.length === limit);
+  }
+  progress.stage = "NAMESPACE_LIMIT";
+  check(false);
+}
 export async function activeVersion(get, progress = {}, receipt) {
   progress.stage = "LATEST_VERSION";
   const { result: version } = await get(
@@ -382,16 +458,14 @@ export async function activeVersion(get, progress = {}, receipt) {
       failures.push("PLACEHOLDER_VERSION");
     // Wrangler starts with no old tag for an omitted, null or empty tag.
     // Never coerce other types or trim an existing migration identifier.
-    // The old four-binding app may be identified and pinned only by an
-    // explicit owner audit with publishing off. This never authorizes a CLI run.
+    // Eligibility is checked again against the pinned namespace and SQLite
+    // metadata before a release receipt can be issued.
     const legacy =
-      progress.manual &&
       namespace &&
       version.bindings.length === 4 &&
       version.exports == null &&
       version.migrations == null;
-    if (legacy) progress.note?.("LEGACY_NAMESPACE_READ_ONLY");
-    else if (Object.hasOwn(version, "migration_tag")) {
+    if (!legacy && Object.hasOwn(version, "migration_tag")) {
       const tag = version.migration_tag;
       if (tag === null) progress.note?.("PLACEHOLDER_MIGRATION_NULL");
       else if (tag === "") progress.note?.("PLACEHOLDER_MIGRATION_EMPTY");
@@ -416,12 +490,6 @@ export async function activeVersion(get, progress = {}, receipt) {
     check(failures.length === 0);
     progress.stage = "ASSETS_CONFIG";
     check(!Object.hasOwn(version, "assets"));
-    progress.stage = "HOUSEHOLD_NAMESPACE";
-    if (
-      version.migration_tag ||
-      version.bindings.some((b) => b.type === "durable_object_namespace")
-    )
-      check(namespace);
   }
   if (receipt) {
     progress.stage = "RELEASE_BINDINGS";
@@ -461,6 +529,8 @@ export async function activeVersion(get, progress = {}, receipt) {
     if (failures.length) progress.stage = failures.join(",");
     check(failures.length === 0);
   } else check(active?.percentage === 100 && active.version_id === version.id);
+  progress.stage = "HOUSEHOLD_NAMESPACE";
+  check(namespace);
   return { id: version.id, namespace };
 }
 // Only local literals reach the public log. Discard even the message and
@@ -488,14 +558,20 @@ async function inspect(env, request, trust, progress) {
   if (env.GITHUB_EVENT_NAME === "schedule")
     check(env.PHOTO_BACKUP_MODE === "publish" && hex(env.PHOTO_BACKUP_PIN, 64));
   const initial = env.PIN_CANDIDATE === "true";
-  progress.manual =
+  const manual =
     env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
     env.PHOTO_BACKUP_MODE === "" &&
     env.GITHUB_ACTOR === "ttokutake" &&
     env.GITHUB_TRIGGERING_ACTOR === "ttokutake" &&
     hex(env.GITHUB_SHA, 40) &&
     env.TRUSTED_MAIN === env.GITHUB_SHA;
-  if (initial) check(progress.manual && env.PHOTO_BACKUP_PIN === "");
+  if (initial) check(manual && env.PHOTO_BACKUP_PIN === "");
+  else
+    check(
+      manual ||
+        (["push", "schedule"].includes(env.GITHUB_EVENT_NAME) &&
+          env.PHOTO_BACKUP_MODE === "publish"),
+    );
   progress.stage = "TARGET";
   const t = initial ? settings(env) : target(env);
   progress.stage = "READ_TOKEN";
@@ -598,6 +674,7 @@ async function inspect(env, request, trust, progress) {
   progress.stage = "PIN";
   check(initial || pin === env.PHOTO_BACKUP_PIN);
 
+  await verifySqlite(get, active.namespace, progress);
   progress.stage = "ANONYMOUS_REDIRECT";
   await login(w.host, request);
   progress.stage = "RECEIPT";
@@ -623,7 +700,7 @@ if (import.meta.main) {
       for (const [key, value] of Object.entries(receipt))
         appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
     console.log(
-      "Worker, Access binding, B2 secret names and anonymous login confirmed",
+      "Worker, Access binding, SQLite namespace, B2 secret names and anonymous login confirmed",
     );
   } catch (error) {
     for (const code of auditFailureCode(error).split(","))
