@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { hash, audit as inspect } from "./access.mjs";
+import { auditFailureCode, hash, audit as inspect } from "./access.mjs";
 import { manifest, publish as release } from "./release.mjs";
 
 function setup(ctx) {
@@ -460,4 +460,81 @@ test("release rejects Static Assets and Worker replacement", async (ctx) => {
     ),
   );
   assert.equal(invoked, false);
+});
+test("audit failures expose only a local stage and bounded API category", async (ctx) => {
+  const { env, request, audit, app, w, secrets, calls } = setup(ctx);
+  const initial = {
+    ...env,
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_ACTOR: "ttokutake",
+    GITHUB_TRIGGERING_ACTOR: "ttokutake",
+    PIN_CANDIDATE: "true",
+    PHOTO_BACKUP_MODE: "",
+    PHOTO_BACKUP_PIN: "",
+  };
+  const privateText = JSON.stringify(env);
+  assert.equal(auditFailureCode(new Error(privateText)), "INTERNAL");
+  async function reject(code, fetcher = request, input = initial) {
+    await assert.rejects(audit(input, fetcher), (error) => {
+      assert.equal(auditFailureCode(error), code);
+      assert.equal(error.cause, undefined);
+      assert.ok(!String(error).includes(privateText));
+      return true;
+    });
+  }
+  await reject("INPUT", request, { ...initial, PHOTO_BACKUP_MODE: "publish" });
+  await reject("TARGET", request, {
+    ...initial,
+    PHOTO_BACKUP_TARGET: `!${privateText}`,
+  });
+  await reject("READ_TOKEN", request, {
+    ...initial,
+    CLOUDFLARE_READ_TOKEN: "",
+  });
+  assert.equal(calls.length, 0);
+  await reject("WORKER_METADATA_NETWORK", () => {
+    throw Error(privateText);
+  });
+  for (const [status, category] of [
+    [401, "UNAUTHORIZED"],
+    [403, "FORBIDDEN"],
+    [404, "NOT_FOUND"],
+    [429, "RATE_LIMIT"],
+    [500, "HTTP"],
+    [200, "ENVELOPE"],
+  ]) {
+    await reject(`APP_LIST_${category}`, (url, opt) =>
+      url.includes("/access/apps?")
+        ? new Response(`!${privateText}`, { status })
+        : request(url, opt),
+    );
+  }
+  await reject("APP_DETAIL_ENVELOPE", (url, opt) =>
+    url.endsWith(app.id)
+      ? Response.json({ success: false, errors: [privateText] })
+      : request(url, opt),
+  );
+  for (const [object, key, value, code] of [
+    [w, "name", "other", "WORKER_METADATA"],
+    [w.subdomain, "previews_enabled", true, "WORKER_PREVIEWS"],
+    [app, "session_duration", "1h", "APP_LIST_SESSION"],
+    [app, "auto_redirect_to_identity", false, "APP_LIST_AUTO_REDIRECT"],
+    [app, "policies", [], "APP_LIST_POLICY"],
+    [app.policies[0], "id", app.id, "POLICY_REFERENCE"],
+    [app, "allowed_idps", [app.id], "IDP_REFERENCE"],
+    [secrets[0], "name", privateText, "SECRET_NAMES"],
+  ]) {
+    const old = object[key];
+    object[key] = value;
+    await reject(code);
+    object[key] = old;
+  }
+  await reject("ANONYMOUS_REDIRECT", (url, opt) =>
+    url.endsWith("/api/media") ? new Response(privateText) : request(url, opt),
+  );
+  calls.length = 0;
+  assert.deepEqual(await audit(initial, request), {
+    pin: env.PHOTO_BACKUP_PIN,
+  });
+  assert.equal(calls.length, 7);
 });
