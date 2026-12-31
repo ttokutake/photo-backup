@@ -1,7 +1,7 @@
-// Two members submit the same bytes. Space remains for two originals and
-// one thumbnail reservation. Finishing without a thumbnail releases its slot.
+// 2 人が同じバイト列を送信する。原本 2 件とサムネイル 1 件の予約分だけ空きがある。
+// サムネイルなしで確定すると、その予約枠を解放する。
 module household {
-  // 0 absent, 1 reserved, 2 verified part, 3 private, 4 shared
+  // 0 未登録、1 予約済み、2 パート検証済み、3 非公開、4 共有中
   var a: int
   var b: int
   var free: int

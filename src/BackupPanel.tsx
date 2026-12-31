@@ -123,7 +123,7 @@ export class Backup extends Component<Props, State> {
   private openedBy = "";
   private owner = "";
   private run?: { controller: AbortController; queue: Candidate[] };
-  // File pickers also dispatch non-bubbling change and cancel events.
+  // ファイル選択時にはバブリングしない change や cancel イベントも発生する。
   private fileChange = (event: Event) => {
     if (event.currentTarget instanceof HTMLInputElement)
       void this.add(event.currentTarget);
@@ -303,7 +303,7 @@ export class Backup extends Component<Props, State> {
     )
       return;
     const controller = new AbortController();
-    // The transfer owns its working copy. Never mutate React's selected files.
+    // 転送処理専用の作業コピーを使い、React が保持する選択ファイルは変更しない。
     const queue = candidates.map((c) => ({ ...c }));
     this.run = { controller, queue };
     this.setState({ running: true, started: true }, () =>

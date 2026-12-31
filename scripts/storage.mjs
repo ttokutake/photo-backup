@@ -1,4 +1,4 @@
-// Private loopback service binding. Implements only the used S3 operation subset.
+// ループバック専用の非公開サービスバインディング。使用する S3 操作だけを実装する。
 import { createHash, randomUUID } from "node:crypto";
 import {
   createReadStream,

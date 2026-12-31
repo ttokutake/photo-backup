@@ -53,7 +53,7 @@ jobs:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          # A missing previous commit (e.g. multi-commit push) requires a full check.
+          # 複数コミットの push などで変更前のコミットを取得できない場合は、全項目を検査する。
           if git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
              git diff --quiet "$BEFORE" HEAD -- tests/spec e2e/household-model.spec.ts tests/fixtures server/household.ts server/db server/worker.ts server/backup.ts server/library.ts server/s3.ts server/config.ts shared scripts/dev.mjs scripts/storage.mjs scripts/seed.mjs scripts/signature.mjs wrangler.jsonc playwright.config.ts .github/workflows/ci.yml package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version; then
             echo "Household model and inputs unchanged"
@@ -125,7 +125,7 @@ jobs:
             wrangler.jsonc
           if-no-files-found: error
           retention-days: 1
-      # Keep the review mandatory even if a preceding browser test fails.
+      # 先行するブラウザテストが失敗しても依存関係のレビューは必須とする。
       - name: Review dependency changes
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1

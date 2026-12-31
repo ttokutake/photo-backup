@@ -71,7 +71,7 @@ async function object(request) {
     headers,
   });
 }
-// Only the loopback harness supplies identities and the synthetic catalog.
+// 本人情報と合成目録を供給するのはループバックのテスト環境だけ。
 const entry = `import worker from "./worker.js"
 export {Household} from "./worker.js"
 export default {async fetch(req,env){

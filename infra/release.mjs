@@ -65,7 +65,7 @@ export function manifest(dir, isolated = false) {
   config(dir);
   return digest;
 }
-// Never forward CLI output, thrown messages, API bodies or unknown error codes.
+// CLI 出力、例外メッセージ、API 応答本文、未知のエラーコードは一切転送しない。
 function cliFailure(result) {
   if (result.error?.code === "ETIMEDOUT") return "CLI_TIMEOUT";
   if (result.error || result.signal) return "CLI_PROCESS";
@@ -181,8 +181,8 @@ async function deploy(env, execute, request, trust, progress) {
         AUD: `sha256:${env.AUDIENCE}`,
       },
     };
-    // Existing namespaces must never receive a migration, even if the CLI
-    // cannot retrieve the previous service tag.
+    // CLI が以前のサービスタグを取得できない場合でも、
+    // 既存の名前空間には決して移行を適用しない。
     check(active.namespace);
     delete settings.migrations;
     writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify(settings));

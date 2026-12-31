@@ -216,8 +216,8 @@ test("closing the page then reselecting sends only the unfinished suffix", async
     await p.locator("#files").setInputFiles(files);
     await p.locator("#begin").click();
   };
-  // Closing a page can release an intercepted request in WebKit. Hold the
-  // second part before it reaches the transport so it is definitely unsaved.
+  // WebKit ではページを閉じると保留中のリクエストが送信されることがある。
+  // 第 2 パートを確実に未保存にするため、通信処理に渡す前に止める。
   await page.addInitScript(() => {
     const send = window.fetch;
     window.fetch = (url, init) => {

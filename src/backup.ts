@@ -144,7 +144,7 @@ async function upload(
   };
   for (let attempt = 0; ; attempt++) {
     try {
-      // Always re-read the owner's receipt before repeating an uncertain PUT.
+      // 成否不明の PUT を再送する前に、必ず所有者の受領記録を読み直す。
       describe(
         attempt ? "再試行 ・ 保存状況を確認中" : "保存済みの原本と照合中",
       );
@@ -224,8 +224,8 @@ export type Progress = {
   stage: string;
 };
 
-// Keep the queue in memory for explicit resume. Only publish small snapshots,
-// not copies of every file on each hash or part acknowledgement.
+// 明示的に再開できるようキューをメモリに保持する。ハッシュ計算やパート受領のたびに
+// 全ファイルをコピーせず、小さなスナップショットだけを通知する。
 export async function runBackup(
   candidates: Candidate[],
   who: string,
@@ -245,7 +245,7 @@ export async function runBackup(
         method,
         body,
         headers: { "X-Photo-Member": who },
-        // A login redirect must not look like a transient network error.
+        // ログインへのリダイレクトを一時的な通信障害と誤認しない。
         redirect: "manual",
         signal,
       });

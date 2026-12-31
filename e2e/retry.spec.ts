@@ -153,7 +153,7 @@ test("permanent errors, login redirects and long waits require manual action", a
   await page.route("**/api/uploads", async (route) => {
     const status = statuses[calls++] ?? 400;
     const headers: Record<string, string> = {};
-    // WebKit requires redirects to come from a real HTTP response.
+    // WebKit では実際の HTTP 応答でリダイレクトする必要がある。
     if (status === 302) {
       await route.continue({
         headers: {

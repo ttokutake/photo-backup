@@ -237,7 +237,7 @@ test("restoring old grants requires a fresh owner decision", async ({
         (await request.get(`${path}/original`, { headers: restored })).status(),
       ).toBe(200);
   }
-  // A stale deployment must not revive a cleared grant.
+  // 古いデプロイで取り消し済みの共有権限が復活してはならない。
   expect((await request.get(`${path}/original`, { headers })).status()).toBe(
     404,
   );

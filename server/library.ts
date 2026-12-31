@@ -24,7 +24,7 @@ export function describeMedia(
   };
 }
 
-// A single inclusive interval. Multi-range responses are deliberately unsupported.
+// 両端を含む単一区間だけを扱う。複数範囲の応答は意図的にサポートしない。
 export function interval(header: string, size: number) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(header);
   if (!match || (!match[1] && !match[2])) return null;

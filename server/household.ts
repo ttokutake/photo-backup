@@ -72,12 +72,12 @@ export class Household extends DurableObject<Bindings> {
     const path = url.pathname;
     const owner = req.headers.get("X-Owner");
     if (owner !== "a" && owner !== "b") return empty(403);
-    // Pin each verified account on first use, before any asynchronous work.
+    // 検証済みの各アカウントを初回利用時に、非同期処理を始める前に固定する。
     const subject = req.headers.get("X-Subject");
     if (!subject || !/^[a-f0-9]{64}$/.test(subject)) return empty(403);
     const stamp = bind(this.sql, owner, subject);
     if (!stamp) return empty(403);
-    // Data Studio can reset a live instance. Never cache grants or identity pins.
+    // 稼働中も Data Studio で初期化できるため、共有権限や本人の紐付けをキャッシュしない。
     const epoch = req.headers.get("X-Share-Epoch");
     const stored = this.sql
       .exec<{ epoch: string }>("SELECT epoch FROM generation WHERE id=1")
@@ -139,7 +139,7 @@ export class Household extends DurableObject<Bindings> {
       const input = await req.json<Manifest>().catch(() => null);
       if (!input || !valid(input)) return empty(400);
       const digest = await contentId(input);
-      // Reading the body and hashing can race an administrator reset.
+      // 本文の読み込みやハッシュ計算と管理者による初期化が競合し得る。
       if (
         !this.sql
           .exec(
@@ -150,7 +150,7 @@ export class Household extends DurableObject<Bindings> {
           .toArray().length
       )
         return empty(409);
-      // No await between the quota check and the unique reservation.
+      // 容量の確認と一意な予約の確保の間に await を挟まない。
       const known = this.sql
         .exec<Row>(
           "SELECT id,ready,pending FROM media WHERE owner=? AND digest=?",
@@ -330,7 +330,7 @@ export class Household extends DurableObject<Bindings> {
             state.tags,
             expected,
           );
-          // Same verified bytes and slot. A listed ETag alone cannot prove the lost PUT.
+          // 検証済みの同じ内容と枠を使う。一覧の ETag だけでは応答を失った PUT の成功を証明できない。
           result = await put();
         }
         const tag = result?.headers.get("etag");
@@ -364,8 +364,8 @@ export class Household extends DurableObject<Bindings> {
               `<Part><PartNumber>${i + 1}</PartNumber><ETag>${tag}</ETag></Part>`,
           )
           .join("");
-        // A timeout, NoSuchUpload or even HTTP 200 with an XML Error can be ambiguous.
-        // Only a matching object at this reservation's immutable key settles the upload.
+        // タイムアウトや NoSuchUpload のほか、HTTP 200 でも XML に Error があれば成否は不明。
+        // この予約の不変キーに対応するオブジェクトの一致だけがアップロード完了の根拠となる。
         const complete = await s3(this.env, file, {
           method: "POST",
           uploadId: state.uploadId,

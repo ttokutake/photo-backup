@@ -17,7 +17,7 @@ export function initialize(storage: DurableObjectStorage) {
   });
 }
 
-// The stamp distinguishes a new registration after a reset, even for the same account.
+// 同じアカウントでも初期化後の再登録をスタンプで区別する。
 export function bind(sql: SqlStorage, slot: string, subject: string) {
   const known = sql
     .exec<{ subject: string; stamp: string }>(
@@ -67,8 +67,8 @@ function schema(sql: SqlStorage) {
     slot TEXT PRIMARY KEY NOT NULL CHECK(slot IN ('a','b')),
     subject TEXT NOT NULL UNIQUE,
     stamp TEXT NOT NULL)`);
-  // Data Studio runs separate statements as separate requests. One explicit
-  // command must clear the entire catalog or leave it completely unchanged.
+  // Data Studio は文ごとに別のリクエストを送る。明示的な 1 コマンドで
+  // 目録全体を消去し、失敗時は一切変更を残さない。
   sql.exec(`CREATE TABLE IF NOT EXISTS catalog_reset(
     confirmation TEXT NOT NULL CHECK(confirmation='RESET PHOTO BACKUP'))`);
   sql.exec(`CREATE TRIGGER IF NOT EXISTS reset_catalog AFTER INSERT ON catalog_reset BEGIN
