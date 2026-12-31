@@ -81,7 +81,7 @@ Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には
 
 [名前空間の保存方式は作成後に変更できない](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)。既存 PIN を維持し、所有者が main の Production Access audit を `pin_candidate=false` で実行する。通常監査と配信直前に稼働版の名前空間 ID と PIN から確認値を再計算する。値の欠落・変更・不一致で停止し、自動再登録しない。名前空間一覧 API は呼ばない。PIN や名前空間の変更時は配信を止め、旧データの保全と本人による再確認を要する。
 
-通常配信では `v2` の既存クラスを使う。既存の名前空間を再利用する配信用の一時設定には移行命令を含めない。配信前後とも同じ名前空間を必須とし、`secrets.required` で B2 の両 Secret の継承と会員 Secret の設定を要求する。欠落時は停止する。
+リポジトリの `v1` 定義は維持する。既存の名前空間を再利用する配信用の一時設定には移行命令を含めない。配信前後とも同じ名前空間を必須とし、`secrets.required` で B2 の両 Secret の継承と会員 Secret の設定を要求する。欠落時は停止する。
 
 読み取りトークンだけで Production Access audit を main から手動実行する。指定 Worker と単一アプリの紐付け、唯一の Allow 参照と IdP、AUD、匿名 GET がログインへ転送されることを確認する。ポリシー本体や会員を問い合わせない。転送先を追跡しない。監査の成功は実ユーザーのログイン確認を兼ねない。
 
@@ -97,20 +97,6 @@ Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には
 
 実データ投入前に、別途承認を得て隔離した試験バケットと目録で [疎通・復元試験](design.md) を行う。2人のログイン、第三者の拒否、共有解除、原本一致、8 MiB 転送時の CPU と実機の操作を確認する。試験用と本番の目録、鍵、バケットを混在させない。
 
-### 写真専用の名前空間を一度だけ置き換える
-
-**別途、永久削除の承認が必要。** [クラス削除](https://developers.cloudflare.com/durable-objects/reference/durable-object-class-migrations-legacy/)は `photo-backup` の旧 `Household` **全インスタンス**の原本への参照、共有、予約、容量、世代、本人情報、旧 KV を含む保存データを失う。元に戻せない。B2 のファイルは消えず、参照を失う。実行前に必要な原本を退避し、旧バージョン・未完了分を含むバケット状態を確認する。全端末で送信・再試行を止め、通信が終わったらタブとアプリを閉じる。他の配信も止める。
-
-1. 所有者はスマホの GitHub → photo-backup → Settings → Secrets and variables → Actions → Variables で、既存の `PHOTO_BACKUP_MODE=publish` と両 PIN を維持する。承認した PR の **head の40桁 SHA** だけを一時的な Repository variable `PHOTO_BACKUP_RESET_HEAD` に保存する。main が `ea8e7ac8ba5937db4d686696d7b6e24c71715572` のまま、PR の SHA と検査に変更がないときのみ通常マージする。
-2. そのマージによる main 初回 CI で verify・CodeQL・audit・publish・confirm-reset の成功を確認する。2 つの親コミットの SHA、旧 PIN、稼働版、サービスの v1 を照合し、検査済み Worker と固定の `v1 → v2` の 1 ステップを同じ [Scripts API](https://developers.cloudflare.com/api/workers/legacy/scripts/methods/update/) に一度だけ送る。旧クラスを削除し、`new_sqlite_classes` で `HouseholdV2` を新設、`HOUSEHOLD` と既存 Secret を維持する。SQLite の根拠はこの作成命令と受領版の新しい名前空間の一致。全アカウントの一覧や保存データは取得しない。
-3. 同じ main の版が Cloudflare Deployments で 100%、Durable Objects で写真の `HouseholdV2` の SQLite 専用「合計ストレージ」が確認できることを確かめる。旧クラスの表示が残る場合や対象が不明な場合は停止する。**移行直後の旧 PIN では次の配信は通らない。**
-4. Variables で `PHOTO_BACKUP_MODE` を削除して配信を止め、一時変数 `PHOTO_BACKUP_RESET_HEAD` を削除する。同じ実行の読み取り専用 **confirm-reset** → **Confirm replacement and print only the two PIN candidates** に出た `PHOTO_BACKUP_PIN`、`PHOTO_BACKUP_SQLITE_PIN` の右辺だけを、それぞれ同名の変数に上書きする。各64桁の小文字16進数。ID、トークン、画面は共有しない。
-5. Actions → Production Access audit → Run workflow で main、`pin_candidate` **オフ**を指定する。本人実行の同じ SHA で監査成功後に限り `PHOTO_BACKUP_MODE` を `publish` に戻す。変数の保存だけでは再配信されない。アプリを再読み込みして空の一覧を確認する。
-
-旧クラスを残して先に切り替えると、削除のためにもう一度配信とタグの再固定が必要になり、旧データも残る。今回は旧データを必要としないことを確認した場合だけ、1 回の移行を使う。[クラスのライフサイクル変更をまたぐロールバックはできない](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#bindings)。移行後に修正する場合は、新しい名前空間を維持して前進する。
-
-失敗・スキップ・応答喪失時は MODE を削除し、一時変数を撤去、両 PIN は変更しない。再実行・再送・ロールバックは禁止。移行送信後の失敗時は読み取りのみで再照合する。`OLD_ACTIVE` は旧版一致、`V2_OBSERVED` は新版を観測しただけ、`UNKNOWN` は不明。候補がない場合も推測で再固定せず、稼働版・名前空間と監査を別途確認する。初回用 `pin_candidate` は v2 では使えない。
-
 ### スマホから通常配信を確認する
 
 1. ブラウザーで GitHub の `photo-backup` → Settings → Secrets and variables → Actions → Variables を開く。Repository variables の `PHOTO_BACKUP_MODE` が `publish` なら再登録は不要。未登録なら配信承認後に New repository variable で登録する。以後は文書だけの更新も配信対象になる。
@@ -125,9 +111,18 @@ Access の検証済み本人情報から得た UUID のハッシュを初回 API
 
 旧 UUID 配列方式は本番未配信で、移行対象の実データはない。旧目録への自動フォールバックは行わない。メールの実変更や AUD 変更では別目録となり、古い原本や容量予約を引き継がない。変更・復元時はログインと書き込みを止め、旧目録、所有者、本人の同一性、容量、原本を照合してから別途承認した移行を行う。空の目録で運用を再開したり、枠の固定を削除して所有権を移したりしない。共有世代を更新してから本人のみで復元を検証する。
 
+## 写真の試用目録だけを1回初期化する手順
+
+この手順は `2e3f1976f4d0fadf50139facffcc4da8357a24ff` を第一親とする承認済みの通常マージ専用。稼働中の Household/v1、両 PIN、URL、Access、B2、Worker 本体は変更しない。対象世帯の目録・共有・予約・容量・世代・本人の紐付けを既存の SQL トリガーで消す。復元履歴や他のオブジェクトは消えない。全端末のアプリとタブを閉じ、送信と再試行が終わり、必要な原本を退避し、B2 が空だと確認できた場合だけ進める。作業中はアプリや設定を変更しない。
+
+1. 所有者が初期化を明示承認した後、GitHub → Settings → Secrets and variables → Actions → Variables で `PHOTO_BACKUP_MODE` と旧 `PHOTO_BACKUP_RESET_HEAD` がないことを確認する。両 PIN は残す。`PHOTO_BACKUP_CLEAR_TRIAL_HEAD` に承認した PR の head SHA 40桁だけを登録する。初期化せず復旧だけ行う場合、この変数は登録しない。
+2. 本人権限で通常マージする。main の初回 CI で verify・CodeQL・audit が成功し、publish がスキップされ、初期化を指定した場合だけ clear-trial が成功することを確認する。既存の Editor で [Cloudflare の公式 API](https://developers.cloudflare.com/api/durable-objects/namespaces/methods/query/) を使う。現在の設定からアプリと同じ世帯名を導出し、本人登録が1件でその人のデータしかない場合に限定する。事前照会、登録時の stamp と集計値の一致を条件とする初期化、空の確認の最大3リクエスト。利用量に算入される。
+3. 一時変数 `PHOTO_BACKUP_CLEAR_TRIAL_HEAD` を削除する。失敗・中断・結果不明なら再実行せず、配信 OFF のまま停止する。`TRIAL_GUARD`、`TRIAL_PRECHECK` 系、`TRIAL_NOT_ELIGIBLE` は初期化命令の送信前。`TRIAL_EMPTY_WITHOUT_RECEIPT` は事後照会で空、`TRIAL_UNCONFIRMED` は要確認。後者2つでは実行済みの可能性があり、再送禁止。
+4. 成功後は配信 OFF のまま Production Access audit を main・pin_candidate オフで実行する。成功後にアプリを再読み込みして確認する。再アクセスで本人情報が登録される。`PHOTO_BACKUP_MODE` を `publish` に戻すのは次回以降の配信を別途承認したときだけ。
+
 ## Data Studio で世帯の目録を初期化する
 
-これは **配信とは別に、消去を承認した管理者だけが行う操作**。通常の配信で目録は消えない。稼働中の `photo-backup` → `HouseholdV2`（置き換え前は `Household`）と両 PIN を維持する。初期化用の環境変数・HTTP API・追加トークンは使わない。
+これは **配信とは別に、消去を承認した管理者だけが行う操作**。通常の配信で目録は消えない。既存の `photo-backup` → `Household`（SQLite、v1）と両 PIN を維持する。初期化用の環境変数・HTTP API・追加トークンは使わない。
 
 ### 対象を特定する
 
@@ -135,7 +130,7 @@ Access の検証済み本人情報から得た UUID のハッシュを初回 API
 
 1. 新版の配信成功を確認する。本人が正規の Photo Backup を再読み込みし、認証後に一覧取得が成功したら「設定」→「目録 ID」→「目録 ID をコピー」を押す。自動コピーできない場合は欄内の64桁すべてを選択してコピーする。一覧取得時に旧 KV の本人情報が SQL に移る。通常の一覧表示では縮小画像も取得する場合がある。
 2. 全端末でアップロードと再試行を止め、リクエストが終わってからアプリ・タブを閉じる。古い画面に表示済みの内容や送信済みの通信は取り消せない。開いたままにすると再取得で本人情報が再登録されることがある。
-3. Cloudflare Dashboard → Durable Objects → **photo-backup の HouseholdV2**（置き換え前は Household） → [Data Studio](https://developers.cloudflare.com/durable-objects/observability/data-studio/) を開く。実装 Worker の Editor 以上が必要。対象の Object ID が既知ならそれを、または次の方法で得た **Unique name** を指定する。目録 ID は世帯の Object ID で、名前空間 ID、Worker ID、PIN、Unique name とは異なる。ID 自体にアクセス権はない。照合後はクリップボードから消す。名前と ID を取り違えない。不明なら実行しない。
+3. Cloudflare Dashboard → Durable Objects → **photo-backup の Household** → [Data Studio](https://developers.cloudflare.com/durable-objects/observability/data-studio/) を開く。実装 Worker の Editor 以上が必要。対象の Object ID が既知ならそれを、または次の方法で得た **Unique name** を指定する。目録 ID は世帯の Object ID で、名前空間 ID、Worker ID、PIN、Unique name とは異なる。ID 自体にアクセス権はない。照合後はクリップボードから消す。名前と ID を取り違えない。不明なら実行しない。
 
 Unique name は管理者の端末で計算できる。Windows PowerShell で下記を実行し、Worker の変数 `AUD` の値（`sha256:` 付き）と、現在許可されている2つのアドレスを個別に入力する。Access 画面の生の AUD は使わない。入力は履歴に書かず、出力の名前も外部へ送らない。
 

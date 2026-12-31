@@ -117,7 +117,8 @@ jobs:
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           github.ref_protected && github.run_attempt == '1' &&
           github.repository == 'ttokutake/photo-backup' &&
-          github.repository_id == '1517742452' && vars.PHOTO_BACKUP_MODE == 'publish'
+          github.repository_id == '1517742452' && vars.PHOTO_BACKUP_MODE == 'publish' &&
+          vars.PHOTO_BACKUP_CLEAR_TRIAL_HEAD == '' && vars.PHOTO_BACKUP_RESET_HEAD == ''
         with:
           name: worker-${{ github.sha }}
           path: |
@@ -134,7 +135,13 @@ jobs:
 
   audit:
     needs: verify
-    if: *production
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1' &&
+      github.repository == 'ttokutake/photo-backup' && github.repository_id == '1517742452' &&
+      vars.PHOTO_BACKUP_RESET_HEAD == '' &&
+      ((vars.PHOTO_BACKUP_MODE == 'publish' && vars.PHOTO_BACKUP_CLEAR_TRIAL_HEAD == '') ||
+       (vars.PHOTO_BACKUP_MODE == '' && vars.PHOTO_BACKUP_CLEAR_TRIAL_HEAD != ''))
     permissions: &read
       actions: read
       checks: read
@@ -143,7 +150,6 @@ jobs:
     timeout-minutes: 15
     environment: cloudflare-read
     outputs:
-      before: ${{ steps.inspect.outputs.before }}
       audience: ${{ steps.inspect.outputs.audience }}
       time: ${{ steps.inspect.outputs.time }}
       scope: ${{ steps.inspect.outputs.scope }}
@@ -165,13 +171,15 @@ jobs:
         id: current
         env:
           GH_TOKEN: ${{ github.token }}
+          PHOTO_BACKUP_CLEAR_TRIAL_HEAD: ${{ vars.PHOTO_BACKUP_CLEAR_TRIAL_HEAD }}
+          PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
           PHOTO_BACKUP_RESET_HEAD: ${{ vars.PHOTO_BACKUP_RESET_HEAD }}
         run: bash infra/check-main.sh
       - id: inspect
         env:
+          TRIAL_HEAD: ${{ steps.current.outputs.trial_head }}
           PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
           TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
-          RESET_HEAD: ${{ steps.current.outputs.reset_head }}
           MANIFEST: ${{ needs.verify.outputs.manifest }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
@@ -190,8 +198,6 @@ jobs:
     timeout-minutes: 15
     permissions: *read
     environment: cloudflare-production
-    outputs:
-      after: ${{ steps.release.outputs.after }}
     steps:
       - *checkout
       - *node
@@ -203,16 +209,13 @@ jobs:
           path: ${{ runner.temp }}/release
       - *current
       - name: Publish only the audited release
-        id: release
         env:
           PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
           MANIFEST: ${{ needs.verify.outputs.manifest }}
           AUDIENCE: ${{ needs.audit.outputs.audience }}
           TIME: ${{ needs.audit.outputs.time }}
-          BEFORE_ACCESS: ${{ needs.audit.outputs.before }}
           SCOPE: ${{ needs.audit.outputs.scope }}
           TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
-          RESET_HEAD: ${{ steps.current.outputs.reset_head }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
@@ -221,29 +224,37 @@ jobs:
           ACCESS_ALLOWED_EMAILS_JSON: ${{ secrets.ACCESS_ALLOWED_EMAILS_JSON }}
         run: node infra/release.mjs publish
 
-  confirm-reset:
-    needs: [verify, audit, publish]
-    if: github.event_name == 'push' && needs.publish.result == 'success' && (vars.PHOTO_BACKUP_RESET_HEAD != '' || needs.publish.outputs.after != '')
-    permissions: *read
+  clear-trial:
+    needs: [verify, audit]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1' &&
+      vars.PHOTO_BACKUP_CLEAR_TRIAL_HEAD != '' && vars.PHOTO_BACKUP_MODE == '' &&
+      vars.PHOTO_BACKUP_RESET_HEAD == ''
+    concurrency:
+      group: photo-backup-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: cloudflare-read
+    timeout-minutes: 5
+    permissions: *read
+    environment: cloudflare-production
     steps:
       - *checkout
       - *node
       - *current
-      - name: Confirm replacement and print only the two PIN candidates
+      - name: Clear the approved trial catalog once
         env:
-          CONFIRM_RESET: "true"
-          BEFORE_ACCESS: ${{ needs.audit.outputs.before }}
-          AFTER_VERSION: ${{ needs.publish.outputs.after }}
+          TRIAL_HEAD: ${{ steps.current.outputs.trial_head }}
           PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
-          TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
-          RESET_HEAD: ${{ steps.current.outputs.reset_head }}
           MANIFEST: ${{ needs.verify.outputs.manifest }}
+          AUDIENCE: ${{ needs.audit.outputs.audience }}
+          TIME: ${{ needs.audit.outputs.time }}
+          SCOPE: ${{ needs.audit.outputs.scope }}
+          TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
           PHOTO_BACKUP_SQLITE_PIN: ${{ vars.PHOTO_BACKUP_SQLITE_PIN }}
-          CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
-        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.mjs
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
+          ACCESS_ALLOWED_EMAILS_JSON: ${{ secrets.ACCESS_ALLOWED_EMAILS_JSON }}
+        run: node --permission --allow-net --allow-fs-read="$PWD" infra/clear-trial.mjs

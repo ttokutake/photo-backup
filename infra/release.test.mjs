@@ -9,8 +9,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { initialize } from "../server/db/schema.ts";
 import { auditFailureCode, hash, audit as inspect } from "./access.mjs";
+import { clearTrial } from "./clear-trial.mjs";
 import { manifest, publish as release, releaseCode } from "./release.mjs";
 
 function setup(ctx) {
@@ -63,24 +66,21 @@ function setup(ctx) {
     allowed_idps: [id()],
     policies: [{ id: id(), precedence: 1 }],
   };
-  function expectedPin(legacy) {
-    return hash(
-      JSON.stringify([
-        "photo-backup-v1",
-        env.CLOUDFLARE_ACCOUNT_ID,
-        host,
-        w.id,
-        app.id,
-        app.aud,
-        app.policies[0].id,
-        app.allowed_idps[0],
-        legacy ? "Household" : "HouseholdV2",
-        legacy ? "v1" : "v2",
-        (legacy ? "a" : "b").repeat(32),
-      ]),
-    );
-  }
-  env.PHOTO_BACKUP_PIN = expectedPin(true);
+  env.PHOTO_BACKUP_PIN = hash(
+    JSON.stringify([
+      "photo-backup-v1",
+      env.CLOUDFLARE_ACCOUNT_ID,
+      host,
+      w.id,
+      app.id,
+      app.aud,
+      app.policies[0].id,
+      app.allowed_idps[0],
+      "Household",
+      "v1",
+      "a".repeat(32),
+    ]),
+  );
   env.PHOTO_BACKUP_SQLITE_PIN = sqliteConfirmation(
     env.PHOTO_BACKUP_PIN,
     "a".repeat(32),
@@ -138,7 +138,6 @@ function setup(ctx) {
     if (opt.headers.Authorization === `Bearer ${env.CLOUDFLARE_API_TOKEN}`)
       assert.ok(
         [
-          "/workers/services/photo-backup",
           "/workers/workers/photo-backup",
           "/workers/workers/photo-backup/versions/latest",
           "/workers/scripts/photo-backup/deployments?per_page=1",
@@ -151,10 +150,6 @@ function setup(ctx) {
       );
     const prefix = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/`;
     const result = new Map([
-      [
-        "workers/services/photo-backup",
-        { default_environment: { script: { migration_tag: "v1" } } },
-      ],
       ["workers/workers/photo-backup", w],
       ["access/apps?page=1&per_page=50", [app]],
       [`access/apps/${app.id}`, app],
@@ -178,11 +173,11 @@ function setup(ctx) {
   const publish = (e, cli, fetcher) => release(e, cli, fetcher, trust);
   return {
     t,
+    trust,
     env,
     dir,
     w,
     app,
-    expectedPin,
     secrets,
     version,
     deployment,
@@ -200,41 +195,30 @@ function dashboard({ version, deployment }) {
   version.bindings.splice(2, 0, { name: "ASSETS", type: "assets" });
   version.assets = { config: {} };
 }
-function deploy({ version, deployment, secrets }, legacy = false) {
+function deploy({ version, deployment, secrets }) {
   version.id = crypto.randomUUID();
   deployment.versions = [{ version_id: version.id, percentage: 100 }];
   version.created_on = deployment.created_on = "2026-12-31T00:00:00Z";
   delete version.assets;
-  version.migration_tag = legacy ? "v1" : "v2";
+  version.migration_tag = "v1";
   version.bindings = [
     ...secrets.slice(0, 2),
     { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
     {
       name: "HOUSEHOLD",
       type: "durable_object_namespace",
-      class_name: legacy ? "Household" : "HouseholdV2",
-      namespace_id: (legacy ? "a" : "b").repeat(32),
+      class_name: "Household",
+      namespace_id: "a".repeat(32),
     },
   ];
   return {
     status: 0,
-    stdout: `env.HOUSEHOLD (HouseholdV2) Durable Object\nCurrent Version ID: ${version.id}\n`,
+    stdout: `env.HOUSEHOLD (Household) Durable Object\nCurrent Version ID: ${version.id}\n`,
   };
 }
-async function currentApp(ctx) {
-  const state = setup(ctx);
-  const { env } = state;
-  deploy(state);
-  env.PHOTO_BACKUP_PIN = state.expectedPin(false);
-  env.PHOTO_BACKUP_SQLITE_PIN = sqliteConfirmation(
-    env.PHOTO_BACKUP_PIN,
-    "b".repeat(32),
-  );
-  return state;
-}
 test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
-  const state = await currentApp(ctx);
-  state.calls.length = 0;
+  const state = setup(ctx);
+  dashboard(state);
   const { env, app, dir, request, authorize, calls, publish } = state;
   await authorize();
   assert.equal(calls.length, 8);
@@ -319,7 +303,7 @@ test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   }
 });
 test("stop before CLI on replay, incomplete settings, missing login or artifact mutation", async (ctx) => {
-  const { authorize, env, t, dir, request, publish } = await currentApp(ctx);
+  const { authorize, env, t, dir, request, publish } = setup(ctx);
   await authorize();
   let invoked = false;
   const execute = () => {
@@ -345,7 +329,7 @@ test("stop before CLI on replay, incomplete settings, missing login or artifact 
   assert.equal(invoked, false);
 });
 test("never treat successful CLI exit alone as a release", async (ctx) => {
-  const { authorize, env, request, publish } = await currentApp(ctx);
+  const { authorize, env, request, publish } = setup(ctx);
   await authorize();
   await assert.rejects(
     publish(env, () => ({ status: 0, stdout: "" }), request),
@@ -814,7 +798,7 @@ test("post-deploy verifies the receipt, traffic, both B2 secrets, members, DO an
       w.id = "e".repeat(32);
     },
   ]) {
-    const state = await currentApp(ctx);
+    const state = setup(ctx);
     await state.authorize();
     let ran = false;
     await assert.rejects(
@@ -1068,15 +1052,17 @@ test("the pinned legacy namespace must match on owner audit and protected push",
       url.endsWith("/api/media") ? new Response() : request(url, opt),
     ),
   );
-  deploy(state, true);
+  deploy(state);
   assert.deepEqual(await audit(pinned, request), {});
 });
 test("existing app deployments omit migrations and require the same namespace before and after", async (ctx) => {
   for (const change of ["none", "before", "after"]) {
-    const state = await currentApp(ctx);
-    const { env, request, authorize, version, dir, publish } = state;
+    const state = setup(ctx);
+    const { env, request, audit, authorize, version, dir, publish } = state;
+    deploy(state);
+    env.PHOTO_BACKUP_PIN = (await audit(ownerAudit(env), request)).pin;
     await authorize();
-    if (change === "before") version.bindings[3].namespace_id = "c".repeat(32);
+    if (change === "before") version.bindings[3].namespace_id = "b".repeat(32);
     let ran = false;
     const task = publish(
       env,
@@ -1086,7 +1072,7 @@ test("existing app deployments omit migrations and require the same namespace be
         ran = true;
         const receipt = deploy(state);
         if (change === "after")
-          version.bindings[3].namespace_id = "c".repeat(32);
+          version.bindings[3].namespace_id = "b".repeat(32);
         return receipt;
       },
       request,
@@ -1202,8 +1188,7 @@ test("only fixed diagnostics escape CLI failures and uncertain receipts", async 
     [{ status: 0, stdout: secret }, "CLI_RECEIPT"],
     [{ status: 0, stdout: `Current Version ID: ${secret}` }, "CLI_BINDINGS"],
   ]) {
-    const state = await currentApp(ctx);
-    state.calls.length = 0;
+    const state = setup(ctx);
     await state.authorize();
     let calls = 0;
     await assert.rejects(
@@ -1229,8 +1214,7 @@ test("fail closed before and after CLI without leaking provider responses", asyn
     [503, "POST_WORKER_HTTP_503"],
     [0, "PRE_WORKER_NETWORK"],
   ]) {
-    const state = await currentApp(ctx);
-    state.calls.length = 0;
+    const state = setup(ctx);
     await state.authorize();
     let executions = 0;
     const secret = crypto.randomUUID();
@@ -1253,201 +1237,152 @@ test("fail closed before and after CLI without leaking provider responses", asyn
   }
 });
 
-async function replacement(ctx, change) {
+async function trialFixture(ctx, scenario) {
   const state = setup(ctx);
-  const { env, request, audit, publish, version } = state;
-  deploy(state, true);
-  env.RESET_HEAD = "d".repeat(40);
-  if (change === "missing head") delete env.RESET_HEAD;
-  if (change === "placeholder") {
-    // 以前の Dashboard 版には会員設定がない。
-    dashboard(state);
-    version.bindings.splice(3, 1);
-  }
-  const receipt = await audit(env, request);
+  const { env, t, app, authorize, request, trust } = state;
+  deploy(state);
   Object.assign(env, {
-    BEFORE_ACCESS: receipt.before,
-    SCOPE: receipt.scope,
-    AUDIENCE: receipt.audience,
-    TIME: receipt.time,
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_ACTOR: "ttokutake",
+    GITHUB_TRIGGERING_ACTOR: "ttokutake",
+    TRIAL_HEAD: "d".repeat(40),
+    PHOTO_BACKUP_MODE: "",
   });
-  if (change === "wrong head") env.RESET_HEAD = "e".repeat(40);
-  if (change === "other namespace")
-    version.bindings[3].namespace_id = "e".repeat(32);
-  if (change === "old pin") env.PHOTO_BACKUP_PIN = hash("other");
-  let puts = 0;
+  await authorize();
+  const db = new DatabaseSync(":memory:");
+  ctx.after(() => db.close());
+  initialize({
+    sql: db,
+    kv: { get: () => undefined },
+    transactionSync: (fn) => fn(),
+  });
+  const add = () => {
+    db.prepare("INSERT INTO identities VALUES('a','fixture',?)").run(
+      crypto.randomUUID(),
+    );
+    db.prepare("INSERT INTO generation VALUES(1,?)").run(
+      scenario === "epoch" ? "other" : t.SHARE_EPOCH,
+    );
+    db.exec(
+      "INSERT INTO media VALUES('one','a','data','shared',4,1,'{}',NULL),('two','a','pending',NULL,5,0,'{}','[]')",
+    );
+  };
+  add();
+  if (scenario === "other")
+    db.exec("INSERT INTO identities VALUES('b','another','another')");
+  if (scenario === "foreign") db.exec("UPDATE media SET owner='b'");
+  if (scenario === "trigger") db.exec("DROP TRIGGER reset_catalog");
+  const sqlCalls = [];
+  const run = async (sql, params) =>
+    db
+      .prepare(sql)
+      .all(...params)
+      .map((row) => Object.values(row));
   const send = async (url, opt) => {
-    if (url.endsWith("/workers/services/photo-backup")) {
-      if (change === "forbidden") return new Response(null, { status: 403 });
-      const script = {
-        migration_tag: "v1",
-        deployment_id: version.id.replaceAll("-", ""),
-      };
-      if (change === "missing tag") delete script.migration_tag;
-      if (change === "other tag") script.migration_tag = "v2";
-      if (change === "other version")
-        script.deployment_id = crypto.randomUUID();
-      return Response.json({
-        success: true,
-        result: { default_environment: { script } },
-      });
-    }
-    if (opt.method !== "PUT") return request(url, opt);
-    puts++;
+    if (opt.method !== "POST") return request(url, opt);
     assert.equal(
       url,
-      `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/photo-backup?excludeScript=true&bindings_inherit=strict`,
+      `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/durable_objects/namespaces/${"a".repeat(32)}/query/v2`,
     );
     assert.equal(opt.redirect, "manual");
     assert.equal(
       opt.headers.Authorization,
       `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
     );
-    const m = JSON.parse(opt.body.get("metadata"));
-    assert.deepEqual(m.migrations, {
-      old_tag: "v1",
-      new_tag: "v2",
-      steps: [
-        { new_sqlite_classes: ["HouseholdV2"], deleted_classes: ["Household"] },
-      ],
-    });
-    assert.equal(m.exports, undefined);
-    assert.equal(await opt.body.get("worker.js").text(), "synthetic");
-    assert.deepEqual(m.bindings, [
-      ...["B2_KEY_ID", "B2_APPLICATION_KEY", "ACCESS_ALLOWED_EMAILS_JSON"].map(
-        (name) => ({ type: "inherit", name }),
+    const body = JSON.parse(opt.body);
+    assert.equal(body.jurisdiction, "none");
+    assert.equal(
+      body.durable_object_name,
+      hash(
+        JSON.stringify([
+          "photo-catalog-v1",
+          `sha256:${hash(app.aud)}`,
+          ...JSON.parse(env.ACCESS_ALLOWED_EMAILS_JSON),
+        ]),
       ),
-      ...Object.entries({
-        B2_BUCKET: state.t.B2_BUCKET,
-        B2_REGION: state.t.B2_REGION,
-        SHARE_EPOCH: state.t.SHARE_EPOCH,
-        AUD: `sha256:${env.AUDIENCE}`,
-      }).map(([name, text]) => ({ name, type: "plain_text", text })),
-      {
-        name: "HOUSEHOLD",
-        type: "durable_object_namespace",
-        class_name: "HouseholdV2",
-      },
-    ]);
-    if (change === "failed") return new Response("private", { status: 503 });
-    deploy(state);
-    if (change === "lost") throw Error("private");
-    if (change === "reused") version.bindings[3].namespace_id = "a".repeat(32);
-    if (change === "wrong storage")
-      version.exports = { HouseholdV2: { storage: "legacy-kv" } };
-    if (change === "split") state.deployment.versions[0].percentage = 50;
-    if (change === "secret") version.bindings.shift();
-    if (change === "unconfirmed") return Response.json({ success: true });
-    return Response.json({
-      success: true,
-      result: {
-        deployment_id:
-          change === "hyphenated" ? version.id : version.id.replaceAll("-", ""),
-      },
-    });
+    );
+    assert.equal(body.queries.length, 1);
+    const { sql, params } = body.queries[0];
+    sqlCalls.push({ sql, params });
+    if (scenario === "denied") return new Response("private", { status: 403 });
+    const write = sql.startsWith("INSERT");
+    if (write && scenario === "race")
+      db.exec("UPDATE media SET pending='[1]' WHERE ready=0");
+    if (write && scenario === "reject")
+      return new Response(null, { status: 503 });
+    const rows = await run(sql, params);
+    if (write && scenario === "lost") throw Error("private");
+    return Response.json({ success: true, result: { results: [{ rows }] } });
   };
   return {
-    state,
-    before: receipt.before,
-    run: () => publish(env, () => assert.fail("CLI"), send),
-    puts: () => puts,
+    env,
+    sqlCalls,
+    add,
+    run,
+    clear: () => clearTrial(env, send, trust),
+    items: () => db.prepare("SELECT count(*) n FROM media").get().n,
   };
 }
-
-test("reject reset drift before sending, never repeat even when the response is lost", async (ctx) => {
-  for (const change of [
-    "missing head",
-    "wrong head",
-    "old pin",
-    "other namespace",
-    "missing tag",
-    "other tag",
-    "other version",
-    "forbidden",
-    "placeholder",
-  ]) {
-    const task = await replacement(ctx, change);
-    await assert.rejects(task.run());
-    assert.equal(task.puts(), 0, change);
-  }
-  for (const change of [
-    "failed",
-    "lost",
-    "unconfirmed",
-    "reused",
-    "wrong storage",
-    "split",
-    "secret",
-  ]) {
-    const task = await replacement(ctx, change);
-    await assert.rejects(task.run(), (error) => {
-      const code = releaseCode(error);
-      assert.match(code, /_UNKNOWN$|_OLD_ACTIVE$|_V2_OBSERVED$/);
-      if (change === "failed")
-        assert.equal(code, "RESET_PUT_HTTP_503_OLD_ACTIVE");
-      if (change === "lost") assert.equal(code, "RESET_PUT_V2_OBSERVED");
-      return !error.stack.includes("private");
-    });
-    assert.equal(task.puts(), 1, change);
-  }
+test("only a fresh, approved trial can consume its registration once", async (ctx) => {
+  const f = await trialFixture(ctx);
+  await f.clear();
+  assert.equal(f.items(), 0);
+  assert.equal(f.sqlCalls.length, 3);
+  const { sql, params } = f.sqlCalls[1];
+  f.add();
+  assert.deepEqual(await f.run(sql, params), []);
+  assert.equal(f.items(), 2);
 });
-
-test("read-only confirmation requires the exact replacement and unchanged Access, then both new pins", async (ctx) => {
-  const formatted = await replacement(ctx, "hyphenated");
-  assert.match(await formatted.run(), /^[0-9a-f]{64}$/);
-  const task = await replacement(ctx);
-  const { env, audit, request, version, app } = task.state;
-  const after = await task.run();
-  await assert.rejects(task.run());
-  assert.equal(task.puts(), 1);
-  await assert.rejects(audit(env, request), { code: "PIN" });
-  const confirm = {
-    ...env,
-    CONFIRM_RESET: "true",
-    BEFORE_ACCESS: task.before,
-    AFTER_VERSION: after,
-  };
-  delete confirm.CLOUDFLARE_API_TOKEN;
-  for (const patch of [
-    { BEFORE_ACCESS: "" },
-    { AFTER_VERSION: "" },
-    { RESET_HEAD: "" },
-    { GITHUB_RUN_ID: "124" },
-  ]) {
-    await assert.rejects(audit({ ...confirm, ...patch }, request));
+test("mismatched approval, actor, scope and pins block even the first query", async (ctx) => {
+  const f = await trialFixture(ctx);
+  for (const [key, value] of Object.entries({
+    GITHUB_RUN_ATTEMPT: "2",
+    GITHUB_ACTOR: "other",
+    GITHUB_TRIGGERING_ACTOR: "other",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    PHOTO_BACKUP_MODE: "publish",
+    TRIAL_HEAD: "a".repeat(40),
+    PHOTO_BACKUP_PIN: hash("other"),
+    PHOTO_BACKUP_SQLITE_PIN: hash("other"),
+    TIME: "0",
+    SCOPE: "",
+    ACCESS_ALLOWED_EMAILS_JSON: "[]",
+  })) {
+    const old = f.env[key];
+    f.env[key] = value;
+    await assert.rejects(f.clear(), { message: "TRIAL_GUARD" });
+    f.env[key] = old;
   }
-  for (const [obj, key, bad] of [
-    [app, "aud", hash("other")],
-    [version.bindings[3], "namespace_id", "f".repeat(32)],
+  assert.equal(f.sqlCalls.length, 0);
+});
+test("foreign catalog, concurrent writes and lost responses never authorize a retry", async (ctx) => {
+  for (const scenario of [
+    "other",
+    "foreign",
+    "epoch",
+    "trigger",
+    "denied",
+    "race",
+    "lost",
+    "reject",
   ]) {
-    const old = obj[key];
-    obj[key] = bad;
-    await assert.rejects(audit(confirm, request));
-    obj[key] = old;
+    const f = await trialFixture(ctx, scenario);
+    const write = ["race", "lost", "reject"].includes(scenario);
+    await assert.rejects(f.clear(), {
+      message:
+        scenario === "lost"
+          ? "TRIAL_EMPTY_WITHOUT_RECEIPT"
+          : write
+            ? "TRIAL_UNCONFIRMED"
+            : scenario === "denied"
+              ? "TRIAL_PRECHECK_HTTP_403"
+              : "TRIAL_NOT_ELIGIBLE",
+    });
+    assert.equal(f.sqlCalls.length, write ? 3 : 1);
+    assert.equal(
+      f.sqlCalls.filter((x) => x.sql.startsWith("INSERT")).length,
+      write ? 1 : 0,
+    );
+    assert.equal(f.items(), scenario === "lost" ? 0 : 2);
   }
-  await assert.rejects(audit(ownerAudit(env), request));
-  const candidates = await audit(confirm, request);
-  assert.equal(candidates.pin, task.state.expectedPin(false));
-  assert.deepEqual(Object.keys(candidates), ["pin", "sqlite"]);
-  assert.match(candidates.pin, /^[0-9a-f]{64}$/);
-  assert.equal(
-    candidates.sqlite,
-    sqliteConfirmation(candidates.pin, "b".repeat(32)),
-  );
-  const next = { ...env, RESET_HEAD: "", PHOTO_BACKUP_PIN: candidates.pin };
-  await assert.rejects(audit(next, request), { code: "SQLITE_PIN" });
-  next.PHOTO_BACKUP_SQLITE_PIN = candidates.sqlite;
-  const result = await audit(next, request);
-  assert.match(result.scope, /^[0-9a-f]{64}$/);
-  assert.deepEqual(
-    await audit(
-      {
-        ...ownerAudit(next),
-        PIN_CANDIDATE: "false",
-        PHOTO_BACKUP_PIN: next.PHOTO_BACKUP_PIN,
-      },
-      request,
-    ),
-    {},
-  );
 });
