@@ -39,6 +39,7 @@ test("folder selection is recursive, additive, private until start and content-d
   await expect(page.locator("#total")).toHaveText("2件 ・ 269 KB");
   await expect(page.locator("#excluded")).toContainText("対象外 2件");
   await expect(page.locator("#all")).toBeChecked();
+  await page.locator("#choices summary").click();
   await page.getByLabel(/nested\/video.mp4/).uncheck();
   const second = page.waitForEvent("filechooser");
   await button.click();
@@ -109,6 +110,7 @@ test("large selections keep a bounded page and do not open file bodies", async (
   expect(measure.early).toContain("0 / 5000件");
   expect(measure).toMatchObject({ rows: 50, reads: 0, overflow: false });
   await expect(page.locator("#total")).toHaveText("5000件 ・ 5.1 MB");
+  await page.locator("#choices summary").click();
   await page.locator("#candidates input").first().uncheck();
   await page.locator("#nextPage").click();
   await expect(page.locator("#range")).toContainText("51–100");
@@ -159,6 +161,7 @@ test("returning from a picker keeps exclusions only for the same authenticated m
   await page.goto("/");
   await expect(page.locator("#pick")).toBeEnabled();
   await page.locator("#files").setInputFiles("tests/fixtures/night.jpg");
+  await page.locator("#choices summary").click();
   await page.locator("#all").uncheck();
   for (const user of ["a", "b"]) {
     const opening = page.waitForEvent("filechooser");

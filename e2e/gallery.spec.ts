@@ -207,11 +207,11 @@ test("mobile gallery, playback and transfer counts", async ({
   await page.screenshot({
     path: `test-results/${test.info().project.name}.png`,
   });
-  await page.getByRole("button", { name: "動画" }).click();
+  await page.getByRole("button", { name: "動画", exact: true }).click();
   await expect(page.locator("section button:visible")).toHaveCount(1);
   await page.getByText("すべて").click();
   expect(await report("filters")).toBe(0);
-  await page.getByText("夜明けの山").click();
+  await page.locator("[data-id=dawn]").click();
   await expect(page.locator("dialog img")).toHaveJSProperty(
     "naturalWidth",
     960,
@@ -226,11 +226,11 @@ test("mobile gallery, playback and transfer counts", async ({
     ),
   ).toBe(true);
   expect(await report("download")).toBe(1);
-  await page.locator("#preview").getByText("閉じる").click();
   await page
-    .getByText(/夕暮れ/)
-    .first()
+    .locator("#preview")
+    .getByRole("button", { name: "閉じる" })
     .click();
+  await page.locator("[data-id=dune]").first().click();
   const video = page.locator("video");
   await expect
     .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
@@ -244,7 +244,10 @@ test("mobile gallery, playback and transfer counts", async ({
     )
     .toBe(true);
   await report("play + seek");
-  await page.locator("#preview").getByText("閉じる").click();
+  await page
+    .locator("#preview")
+    .getByRole("button", { name: "閉じる" })
+    .click();
   await page.reload();
   await ready();
   expect(await report("reload")).toBe(0);
@@ -257,7 +260,7 @@ test("mobile gallery, playback and transfer counts", async ({
     document.dispatchEvent(new Event("visibilitychange")),
   );
   await expect(page.locator("section img")).toHaveCount(2);
-  await expect(page.getByText("森の朝")).toHaveCount(0);
+  await expect(page.locator("[data-id=forest]")).toHaveCount(0);
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -300,14 +303,23 @@ test("standalone manifest and protected icons", async ({ request }) => {
 test("review selected items full screen", async ({ page }) => {
   await page.goto("/");
   await page.locator("[data-id=dawn]").press("Shift+Enter");
-  await page.getByText("森の朝").click();
+  await page.locator("[data-id=forest]").click();
   await expect(page.locator("output")).toHaveText("2件選択中");
-  await page.getByText("選択分を見る").click();
-  await expect(page.locator("#title")).toHaveText("夜明けの山");
+  await page.getByText("選択を表示").click();
+  await expect(page.locator("#preview")).toHaveAttribute(
+    "aria-label",
+    "夜明けの山",
+  );
   await page.getByLabel("次へ").click();
-  await expect(page.locator("#title")).toHaveText("森の朝");
+  await expect(page.locator("#preview")).toHaveAttribute(
+    "aria-label",
+    "森の朝",
+  );
   await expect(page.getByLabel("次へ")).toBeDisabled();
-  await page.locator("#preview").getByText("閉じる").click();
+  await page
+    .locator("#preview")
+    .getByRole("button", { name: "閉じる" })
+    .click();
   await page.getByText("選択終了").click();
   await page.getByRole("button", { name: "共有中", exact: true }).click();
   await expect(page.locator("section button:visible")).toHaveCount(2);
@@ -402,7 +414,7 @@ test("pagehide clears the original and gallery before the browser can snapshot t
   page,
 }) => {
   await page.goto("/");
-  await page.getByText("夜明けの山").click();
+  await page.locator("[data-id=dawn]").click();
   await expect(page.locator("#preview")).toBeVisible();
   const remaining = await page.evaluate(() => {
     window.dispatchEvent(new Event("pagehide"));
@@ -429,6 +441,7 @@ test("the add dialog preserves the gallery and its network state", async ({
   await pick.tap();
   const modal = page.locator("#addition");
   await expect(modal).toBeVisible();
+  await expect(modal.getByRole("button", { name: "設定" })).toHaveCount(0);
   await expect(modal.getByText("写真・動画を選ぶ")).toBeVisible();
   await expect(page.locator("#library")).toBeVisible();
   await modal.getByText("閉じる").tap();
@@ -473,7 +486,10 @@ test("holding selects once, dragging and scrolling cancel, taps toggle then prev
   await tile.tap();
   await expect(page.locator("#selection")).toBeHidden();
   await tile.tap();
-  await expect(page.locator("#title")).toHaveText("夜明けの山");
+  await expect(page.locator("#preview")).toHaveAttribute(
+    "aria-label",
+    "夜明けの山",
+  );
 });
 
 test("revalidation displays neutral tiles without retaining private images", async ({
@@ -545,4 +561,99 @@ test("conditional thumbnails require the same authorised viewer and a current gr
   expect(revoked.status()).toBe(404);
   expect(revoked.headers()["x-mock-reads"]).toBe("0");
   expect(revoked.headers()["cache-control"]).toBe("private, no-store");
+});
+
+test("narrow gallery, desktop dialog, keyboard focus and photo gestures", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const preview = page.locator("#preview");
+  const pick = page.locator("#pick");
+  const tile = page.locator("[data-id=dawn]");
+  for (const width of [320, 390, 1152]) {
+    await page.setViewportSize({ width, height: 740 });
+    await expect(tile).toBeVisible();
+    const box = await tile.boundingBox();
+    if (!box) throw Error();
+    expect(Math.abs(box.width - box.height)).toBeLessThan(1);
+    if (width < 700)
+      expect(Math.abs(box.width * 3 + 4 - width)).toBeLessThan(1);
+    await expect(page.locator("header button").last()).toHaveId("pick");
+    await pick.focus();
+    await page.keyboard.press("Enter");
+    const modal = page.locator("#addition");
+    await expect(modal).toBeVisible();
+    const sheet = await modal.boundingBox();
+    if (!sheet) throw Error();
+    if (width < 700)
+      expect(Math.abs(sheet.y + sheet.height - 740)).toBeLessThan(2);
+    else expect(sheet.width).toBeLessThan(550);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(pick).toBeFocused();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await tile.tap();
+  await expect(page.locator("#title")).toHaveCount(0);
+  await page.getByRole("button", { name: "詳細" }).click();
+  await expect(page.locator("#title")).toHaveText("夜明けの山");
+  const swipe = async (dx: number, dy: number, fingers = 1) =>
+    page.locator("#viewer img, #viewer video").evaluate(
+      (el, [x, y, count]) => {
+        const start = { clientX: 180, clientY: 300 };
+        el.dispatchEvent(
+          Object.assign(new Event("touchstart", { bubbles: true }), {
+            touches: Array(count).fill(start),
+          }),
+        );
+        el.dispatchEvent(
+          Object.assign(new Event("touchend", { bubbles: true }), {
+            touches: [],
+            changedTouches: [{ clientX: 180 + x, clientY: 300 + y }],
+          }),
+        );
+      },
+      [dx, dy, fingers],
+    );
+  await swipe(-90, 140);
+  await swipe(-120, 0, 2);
+  await swipe(-15, 5);
+  await expect(preview).toHaveAttribute("aria-label", "夜明けの山");
+  await swipe(-120, 5);
+  await expect(preview).toHaveAttribute("aria-label", "森の朝");
+  await expect(page.locator("#title")).toHaveCount(0);
+  await swipe(120, 0);
+  await expect(preview).toHaveAttribute("aria-label", "夜明けの山");
+  await page.keyboard.press("ArrowLeft");
+  await expect(preview).toHaveAttribute("aria-label", "夕暮れの砂丘");
+  await swipe(-100, 0);
+  await expect(preview).toHaveAttribute("aria-label", "夕暮れの砂丘");
+});
+
+test("empty filter differs from the first backup and clearing a grant stays in view", async ({
+  page,
+}) => {
+  const space = crypto.randomUUID();
+  await page.setExtraHTTPHeaders({ "x-test-space": space });
+  await page.goto("/");
+  await page.locator("nav").getByText("共有中").click();
+  const tile = page.locator("[data-id=dune]");
+  await tile.press("Shift+Enter");
+  await page.locator("#inspect").click();
+  await page.locator("#share").click();
+  await expect(page.locator("#share")).toHaveText("相手に共有");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#selection")).toBeHidden();
+  await expect(tile).toBeHidden();
+  await page.locator("nav").getByText("動画").click();
+  await expect(tile).toBeVisible();
+  await page.setExtraHTTPHeaders({ "x-test-space": space, "x-scenario": "b" });
+  await page.reload();
+  await page.locator("nav").getByText("動画").click();
+  await expect(page.getByText("この条件に合う項目はありません")).toBeVisible();
+  await expect(page.getByText("最初の写真を追加")).toHaveCount(0);
 });

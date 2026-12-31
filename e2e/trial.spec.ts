@@ -42,6 +42,7 @@ test("settings reset requires confirmation, clears only the catalog and allows a
     expect(cached.status()).toBe(304);
     expect(cached.headers()["x-mock-reads"]).toBe("0");
     await open.click();
+    await page.locator("#admin summary").click();
     await expect(reset).toBeInViewport();
     page.once("dialog", (d) => d.dismiss());
     await reset.click();
@@ -58,12 +59,12 @@ test("settings reset requires confirmation, clears only the catalog and allows a
     expect(requests).toBe(i);
     await expect(page.locator("#settings")).toBeHidden();
     await expect(page.getByText("試用目録を初期化しました。")).toBeVisible();
-    await expect(page.getByText("表示できる項目がありません")).toBeVisible();
+    await expect(page.getByText("最初の写真を追加")).toBeVisible();
     const stale = await page.request.get(thumb, { headers });
     expect(stale.status()).toBe(404);
     expect(stale.headers()["x-mock-reads"]).toBe("0");
     await page.reload();
-    await expect(page.getByText("表示できる項目がありません")).toBeVisible();
+    await expect(page.getByText("最初の写真を追加")).toBeVisible();
   }
 });
 test("reset rejects cross-origin, stale accounts and other household members", async ({
@@ -101,6 +102,7 @@ test("refusal and lost response stay visible in settings without retry", async (
   await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
   await page.goto("/");
   await page.locator("#openSettings").click();
+  await page.locator("#admin summary").click();
   const dialog = page.locator("#settings");
   const reset = dialog.getByRole("button", { name: "試用データを初期化" });
   page.on("dialog", (d) => d.accept());

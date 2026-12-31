@@ -28,9 +28,12 @@ function change(page: Page, type: string) {
   }, type);
 }
 async function enableWifi(page: Page) {
-  await page.getByRole("button", { name: "設定" }).last().click();
+  const pending = await page.locator("#addition").isVisible();
+  if (pending) await page.locator("#dismiss").click();
+  await page.locator("#openSettings").click();
   await page.getByRole("checkbox", { name: "Wi-Fi 接続時のみ送信" }).check();
   await page.locator("#settings form button").click();
+  if (pending) await page.locator("#pick").click();
   await expect(page.locator("#wifi")).toBeHidden();
 }
 test("Wi-Fi only fails closed without type support and normal mode still works", async ({
@@ -52,13 +55,15 @@ test("Wi-Fi only fails closed without type support and normal mode still works",
   await expect(page.locator("#wifi")).toBeChecked();
   await expect(page.locator("#begin")).toBeDisabled();
   expect(writes).toBe(0);
-  await page.locator("#addition").getByRole("button", { name: "設定" }).click();
+  await page.locator("#dismiss").click();
+  await page.locator("#openSettings").click();
   page.once("dialog", (dialog) => dialog.dismiss());
   await page.locator("#wifi").click();
   await expect(page.locator("#wifi")).toBeChecked();
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#wifi").uncheck();
   await page.locator("#settings form button").click();
+  await page.locator("#pick").click();
   await page.locator("#begin").click();
   await expect(page.locator("#stage")).toContainText("100%");
   expect(writes).toBe(3);
@@ -147,6 +152,7 @@ test("slow upload, error and duplicate show distinct counts and keep controls vi
   await expect(page.locator("#stage")).toContainText("容量不足");
   await expect(page.locator("#results")).toContainText("失敗 1");
   await expect(page.locator("#total")).toContainText("0 / 55件");
+  await page.locator("#choices summary").click();
   await page.locator("#all").uncheck();
   for (const i of [0, 1])
     await page.locator("#candidates input").nth(i).check();
@@ -160,7 +166,7 @@ test("slow upload, error and duplicate show distinct counts and keep controls vi
   await expect(page.locator("#total")).toContainText("0 / 2件");
   finish.resolve();
   await expect(page.locator("#results")).toHaveText(
-    "新規 1 ・ 保存済み 1 ・ 失敗 0",
+    "新規 1 ・ 保存済み 1 ・ 失敗 0 ・ 残り 0件",
   );
   await expect(page.locator("#volume")).toHaveText(
     "処理済み 70 KB / 70 KB 原本の送信確認済み 35 KB",
@@ -293,6 +299,7 @@ test("duplicate receipts update each page immediately without any PUT", async ({
     timeout: 12000,
   });
   await expect(page.locator('[data-saved="existing"]')).toHaveCount(50);
+  await page.locator("#choices summary").click();
   await page.locator("#nextPage").click();
   await expect(page.locator('[data-saved="existing"]')).toHaveText("保存済み");
   await expect(page.locator("#volume")).toContainText("送信確認済み 0 KB");
@@ -369,7 +376,7 @@ test("mobile header opens settings without refreshing the library", async ({
   await page.goto("/");
   const button = page.getByRole("button", { name: "設定" });
   await expect(button).toBeEnabled();
-  await expect(page.locator("header button")).toHaveCount(1);
+  await expect(page.locator("header button")).toHaveCount(2);
   await expect(page.locator("header small")).toBeHidden();
   await expect(page.locator("header")).not.toContainText("B2");
   await expect(page.locator("#wifi")).toBeHidden();
@@ -380,7 +387,7 @@ test("mobile header opens settings without refreshing the library", async ({
   await page.locator("#settings form button").click();
   await page.locator("#files").setInputFiles(jpeg);
   await expect(page.locator("#backup #wifi")).toHaveCount(0);
-  await expect(page.locator("#destination")).toContainText("非公開の B2");
+  await expect(page.locator("#addition")).not.toContainText("B2");
   await expect(page.locator("#begin")).toBeEnabled();
   expect(lists).toBe(1);
 });
@@ -395,10 +402,12 @@ test("stored Wi-Fi setting and a restriction from another tab both block cellula
   await expect(page.locator("#wifi")).toBeChecked();
   await page.locator("#files").setInputFiles(jpeg);
   await expect(page.locator("#begin")).toBeDisabled();
-  await page.locator("#addition").getByRole("button", { name: "設定" }).click();
+  await page.locator("#dismiss").click();
+  await page.locator("#openSettings").click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#wifi").uncheck();
   await page.locator("#settings form button").click();
+  await page.locator("#pick").click();
   await expect(page.locator("#begin")).toBeEnabled();
   await page.evaluate(() =>
     window.dispatchEvent(

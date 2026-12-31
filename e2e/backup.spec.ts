@@ -28,6 +28,7 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
     "tests/fixtures/dune.mp4",
   ]);
   await expect(page.locator("#candidates :checked")).toHaveCount(2);
+  await page.locator("#choices summary").click();
   await page.getByLabel(/dune.mp4/).uncheck();
   await expect(page.locator("#total")).toContainText("1件");
   expect(writes).toEqual([]);
@@ -41,13 +42,13 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
     request.get(`${path}/download`, { headers: partner });
   expect((await other()).status()).toBe(404);
   await page.getByText("一覧へ").click();
-  await page.getByText("night.jpg", { exact: true }).click();
+  await page.locator(`[data-id="${id}"]`).click();
   await expect(page.locator("dialog img")).toHaveJSProperty(
     "naturalWidth",
     960,
   );
   await page.getByText("相手に共有").click();
-  await expect(page.locator("#preview")).not.toBeVisible();
+  await expect(page.locator("#share")).toHaveText("共有を解除");
   expect((await (await other()).body()).equals(jpeg)).toBe(true);
   expect(
     (
@@ -56,9 +57,10 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
       })
     ).status(),
   ).toBe(404);
-  await page.getByText("night.jpg", { exact: true }).click();
+
   await page.getByText("共有を解除").click();
-  await expect(page.locator("#preview")).not.toBeVisible();
+  await expect(page.locator("#share")).toHaveText("相手に共有");
+  await page.keyboard.press("Escape");
   expect((await other()).status()).toBe(404);
   await page.locator("#files").setInputFiles({
     name: "renamed.jpg",
@@ -70,9 +72,7 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
   await expect(page.locator("#candidates span")).toHaveText("保存済み");
   expect(writes.slice(before)).toEqual(["/api/uploads"]);
   await page.reload();
-  await expect(
-    page.locator("section button").filter({ hasText: "night.jpg" }),
-  ).toHaveCount(1);
+  await expect(page.locator(`[data-id="${id}"]`)).toHaveCount(1);
 });
 test("a paused video resumes at the first missing part after reselection", async ({
   page,
