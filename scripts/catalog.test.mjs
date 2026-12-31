@@ -179,7 +179,7 @@ const runtime = new Miniflare({
               type: "esm",
               contents: `
         import {DurableObject} from "cloudflare:workers";
-        import {Household} from "./worker.js";
+        import {HouseholdV2 as Household} from "./worker.js";
         export class Fixture extends DurableObject {
           async fetch(){
             return Response.json(await (${exercise.toString()})(this.ctx.storage,()=>new Household(this.ctx,{})));
