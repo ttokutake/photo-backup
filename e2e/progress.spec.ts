@@ -30,7 +30,7 @@ function change(page: Page, type: string) {
 async function enableWifi(page: Page) {
   await page.getByRole("button", { name: "設定" }).click();
   await page.getByRole("checkbox", { name: "Wi-Fi 接続時のみ送信" }).check();
-  await page.locator("#settings button").click();
+  await page.locator("#settings form button").click();
   await expect(page.locator("#wifi")).toBeHidden();
 }
 test("Wi-Fi only fails closed without type support and normal mode still works", async ({
@@ -58,7 +58,7 @@ test("Wi-Fi only fails closed without type support and normal mode still works",
   await expect(page.locator("#wifi")).toBeChecked();
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#wifi").uncheck();
-  await page.locator("#settings button").click();
+  await page.locator("#settings form button").click();
   await page.locator("#begin").click();
   await expect(page.locator("#stage")).toContainText("100%");
   expect(writes).toBe(3);
@@ -376,8 +376,8 @@ test("mobile header opens settings without refreshing the library", async ({
   await button.click();
   await expect(page.getByRole("dialog", { name: "設定" })).toBeVisible();
   await expect(page.locator("#wifi")).not.toBeChecked();
-  await expect(page.locator("#settings button")).toBeInViewport();
-  await page.locator("#settings button").click();
+  await expect(page.locator("#settings form button")).toBeInViewport();
+  await page.locator("#settings form button").click();
   await page.locator("#files").setInputFiles(jpeg);
   await expect(page.locator("#backup #wifi")).toHaveCount(0);
   await expect(page.locator("#destination")).toContainText("非公開の B2");
@@ -398,7 +398,7 @@ test("stored Wi-Fi setting and a restriction from another tab both block cellula
   await page.locator("#openSettings").click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#wifi").uncheck();
-  await page.locator("#settings button").click();
+  await page.locator("#settings form button").click();
   await expect(page.locator("#begin")).toBeEnabled();
   await page.evaluate(() =>
     window.dispatchEvent(

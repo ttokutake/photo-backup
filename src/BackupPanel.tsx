@@ -1,4 +1,4 @@
-import { Component, createRef, type ReactNode } from "react";
+import { Component, createRef, type ReactNode, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { maxFile } from "../shared/backup";
 import {
@@ -42,7 +42,43 @@ function preference(member: string) {
   }
 }
 
+function CatalogId({ id }: { id: string }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [message, setMessage] = useState("");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setMessage("コピーしました");
+    } catch {
+      field.current?.focus();
+      field.current?.select();
+      setMessage(
+        "自動コピーできません。目録 ID を全選択してコピーしてください。",
+      );
+    }
+  }
+  return (
+    <details id="catalog">
+      <summary>目録 ID</summary>
+      <textarea
+        ref={field}
+        aria-label="目録 ID"
+        readOnly
+        autoComplete="off"
+        spellCheck={false}
+        rows={4}
+        value={id}
+      />
+      <button type="button" onClick={copy}>
+        目録 ID をコピー
+      </button>
+      <p aria-live="polite">{message}</p>
+    </details>
+  );
+}
+
 type Props = {
+  catalogId?: string;
   member: string;
   local: boolean;
   refresh: () => void;
@@ -65,6 +101,7 @@ function empty() {
   };
 }
 type State = ReturnType<typeof empty> & {
+  settingsOpen: boolean;
   wifi: boolean;
   temporary: boolean;
   blocked: boolean;
@@ -73,6 +110,7 @@ type State = ReturnType<typeof empty> & {
 export class Backup extends Component<Props, State> {
   state: State = {
     ...empty(),
+    settingsOpen: false,
     wifi: false,
     temporary: false,
     ...connection(false),
@@ -360,6 +398,7 @@ export class Backup extends Component<Props, State> {
             disabled={busy}
             onClick={() => {
               this.checkConnection();
+              this.setState({ settingsOpen: true });
               this.settings.current?.showModal();
             }}
           >
@@ -561,6 +600,7 @@ export class Backup extends Component<Props, State> {
         </main>
         <dialog
           id="settings"
+          onClose={() => this.setState({ settingsOpen: false })}
           ref={this.settings}
           aria-labelledby="settingsTitle"
         >
@@ -583,6 +623,9 @@ export class Backup extends Component<Props, State> {
           <p id="networkStatus" aria-live="polite">
             {warning}
           </p>
+          {active && this.state.settingsOpen && this.props.catalogId && (
+            <CatalogId key={this.props.catalogId} id={this.props.catalogId} />
+          )}
         </dialog>
       </>
     );

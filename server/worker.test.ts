@@ -12,7 +12,11 @@ it("rejects incomplete production configuration before assets or reservations", 
     partner = email("b"),
     aud = "a".repeat(64);
   const fetch = vi.fn(() => new Response("ok"));
-  const getByName = vi.fn((_name: string) => ({ fetch }));
+  const objectId = "d".repeat(64);
+  const getByName = vi.fn((_name: string) => ({
+    fetch,
+    id: { toString: () => objectId },
+  }));
   const env = {
     AUD: `sha256:${createHash("sha256").update(aud).digest("hex")}`,
     ACCESS_ALLOWED_EMAILS_JSON: JSON.stringify([id, partner]),
@@ -82,6 +86,9 @@ it("rejects incomplete production configuration before assets or reservations", 
   const response = await request({}, partner);
   expect(response.headers.get("X-Photo-Member")).toBe("b");
   expect(response.headers.get("X-Photo-Storage")).toBe("b2");
+  expect(response.headers.get("X-Photo-Catalog-Id")).toBe(objectId);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(getByName).toHaveBeenCalledTimes(1);
   const catalog = getByName.mock.calls[0]?.at(0);
   expect(catalog).toMatch(/^[0-9a-f]{64}$/);
   const reversed = {
