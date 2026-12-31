@@ -213,7 +213,7 @@ test("Takeout companion supplies only the capture time and never changes origina
   await expect(page.locator("#total")).toContainText("1件");
   expect(posts).toEqual([]);
   await page.locator("#begin").click();
-  await expect(page.locator("#stage")).toContainText("100%");
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%");
   expect(posts).toHaveLength(1);
   const data = JSON.parse(posts[0]);
   expect(Object.keys(data).sort()).toEqual([

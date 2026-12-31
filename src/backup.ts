@@ -313,6 +313,7 @@ export async function runBackup(
         if (lastPercent !== percent) describe(`内容を確認中 ${percent}%`);
         lastPercent = percent;
       });
+      describe("撮影日を確認中");
       const captured = await capture(file, type, c.sidecar);
       signal.throwIfAborted();
       const duplicate = await upload(
