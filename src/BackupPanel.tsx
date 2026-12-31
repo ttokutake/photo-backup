@@ -84,6 +84,7 @@ type Props = {
   member: string;
   local: boolean;
   refresh: () => void;
+  reflect: () => void;
   children: ReactNode;
 };
 function empty() {
@@ -124,7 +125,7 @@ export class Backup extends Component<Props, State> {
   };
   private addition = createRef<HTMLDialogElement>();
   private settings = createRef<HTMLDialogElement>();
-  private meter = createRef<HTMLDivElement>();
+  private dock = createRef<HTMLButtonElement>();
   private files = createRef<HTMLInputElement>();
   private directory = createRef<HTMLInputElement>();
   private scan: FileList | null = null;
@@ -163,6 +164,7 @@ export class Backup extends Component<Props, State> {
     if (!member || member === prev.member) return;
     if (this.owner !== member) this.clear();
     else if (
+      !this.state.progress &&
       !this.dismissed &&
       (this.state.candidates.length ||
         this.state.scanning ||
@@ -208,6 +210,7 @@ export class Backup extends Component<Props, State> {
     const { member, refresh } = this.props;
     if (
       !member ||
+      this.state.started ||
       this.run ||
       this.state.resetting ||
       !window.confirm(
@@ -285,11 +288,16 @@ export class Backup extends Component<Props, State> {
   };
   private dismissed = false;
   private dismiss = () => {
-    if (this.state.started && !this.state.resume) this.props.refresh();
-    else if (this.state.candidates.length) {
+    if (this.state.candidates.length) {
       this.dismissed = true;
       this.addition.current?.close();
     } else this.clear();
+  };
+  private finish = () => {
+    if (this.run || this.state.resume) return;
+    const saved = this.state.progress?.saved;
+    this.clear();
+    if (saved) this.props.reflect();
   };
   private choose = (source: HTMLInputElement | null) => {
     this.openedBy = this.props.member;
@@ -382,8 +390,9 @@ export class Backup extends Component<Props, State> {
     // 転送処理専用の作業コピーを使い、React が保持する選択ファイルは変更しない。
     const queue = candidates.map((c) => ({ ...c }));
     this.run = { controller, queue };
-    this.setState({ running: true, started: true }, () =>
-      this.meter.current?.scrollIntoView({ block: "start" }),
+    this.addition.current?.close();
+    this.setState({ running: true, started: true, resume: false }, () =>
+      this.dock.current?.focus({ preventScroll: true }),
     );
     const stopped = await runBackup(
       queue,
@@ -451,6 +460,8 @@ export class Backup extends Component<Props, State> {
         }
       }
     const end = Math.min(offset + pageSize, candidates.length);
+    const complete = !!progress && !running && !resume;
+    const actionDisabled = running ? !!stopping : !selected || blocked || busy;
     const processed = progress ? progress.saved + progress.duplicates : 0;
     return (
       <>
@@ -484,7 +495,7 @@ export class Backup extends Component<Props, State> {
             type="button"
             id="pick"
             aria-haspopup="dialog"
-            disabled={busy}
+            disabled={busy || !!progress}
             onClick={() => {
               this.dismissed = false;
               this.addition.current?.showModal();
@@ -505,7 +516,7 @@ export class Backup extends Component<Props, State> {
             onCancel={(event) => {
               if (event.target !== event.currentTarget) return;
               event.preventDefault();
-              if (!busy) this.dismiss();
+              if (!busy || running) this.dismiss();
             }}
           >
             <div className="toolbar">
@@ -523,10 +534,10 @@ export class Backup extends Component<Props, State> {
               <button
                 type="button"
                 id="dismiss"
-                disabled={busy}
+                disabled={reading}
                 onClick={this.dismiss}
               >
-                {started && !resume && !running ? "一覧へ" : "閉じる"}
+                閉じる
               </button>
             </div>
             <div
@@ -573,7 +584,7 @@ export class Backup extends Component<Props, State> {
               {scanning}
             </p>
             <div id="backup" hidden={!panel}>
-              <div id="meter" ref={this.meter}>
+              <div id="meter">
                 <p
                   id="connection"
                   aria-live="polite"
@@ -612,9 +623,7 @@ export class Backup extends Component<Props, State> {
                     type="button"
                     id="begin"
                     hidden={!!progress && !running && !resume && !available}
-                    disabled={
-                      running ? !!stopping : !selected || blocked || busy
-                    }
+                    disabled={actionDisabled}
                     onClick={this.start}
                   >
                     {running
@@ -724,6 +733,46 @@ export class Backup extends Component<Props, State> {
             </div>
           </dialog>
           <div id="library">{children}</div>
+          {progress && (
+            <aside id="transfer" aria-label="バックアップ状況">
+              <button
+                type="button"
+                ref={this.dock}
+                id="showTransfer"
+                aria-haspopup="dialog"
+                onClick={() => this.addition.current?.showModal()}
+              >
+                <span aria-live="polite">
+                  {complete ? "完了" : resume ? "一時停止中" : "バックアップ中"}{" "}
+                  {processed} / {progress.total}件
+                </span>
+                <progress
+                  aria-label="バックアップの進捗"
+                  value={processed}
+                  max={progress.total}
+                />
+                <small>
+                  {complete
+                    ? `新規 ${progress.saved} ・ 保存済み ${progress.duplicates}`
+                    : stopping || (blocked && resume ? notice : progress.stage)}
+                </small>
+              </button>
+              <button
+                type="button"
+                id="transferAction"
+                disabled={!complete && actionDisabled}
+                onClick={complete ? this.finish : this.start}
+              >
+                {complete
+                  ? progress.saved
+                    ? "一覧に反映"
+                    : "閉じる"
+                  : running
+                    ? "一時停止"
+                    : "再開"}
+              </button>
+            </aside>
+          )}
         </main>
         <dialog
           id="settings"
@@ -767,7 +816,7 @@ export class Backup extends Component<Props, State> {
               )}
               <button
                 type="button"
-                disabled={busy || this.state.checkOnClose}
+                disabled={busy || started || this.state.checkOnClose}
                 onClick={this.resetTrial}
               >
                 試用データを初期化

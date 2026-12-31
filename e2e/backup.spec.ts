@@ -41,7 +41,7 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
   const other = async () =>
     request.get(`${path}/download`, { headers: partner });
   expect((await other()).status()).toBe(404);
-  await page.getByText("一覧へ").click();
+  await page.locator("#transferAction").click();
   await page.locator(`[data-id="${id}"]`).click();
   await expect(page.locator("dialog img")).toHaveJSProperty(
     "naturalWidth",
@@ -107,7 +107,7 @@ test("a paused video resumes at the first missing part after reselection", async
   await page.locator("#files").setInputFiles(file);
   await page.locator("#begin").click();
   await stalled;
-  await page.getByText("一時停止").click();
+  await page.locator("#transferAction").click();
   release();
   await expect(page.locator("#begin")).toHaveText("再開");
   await page.reload();

@@ -110,7 +110,7 @@ test("connection loss aborts an in-flight part and requires explicit resume", as
   await change(page, "wifi");
   await expect(button).toBeEnabled();
   expect(parts).toEqual(["0", "1"]);
-  await button.click();
+  await page.locator("#transferAction").click();
   await expect(page.locator("#stage")).toHaveText("処理完了 100%", {
     timeout: 12000,
   });
@@ -142,7 +142,7 @@ test("slow upload, error and duplicate show distinct counts and keep controls vi
   await begin.click();
   await expect(page.locator("#stage")).toContainText("照合中");
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-  await expect(page.locator("#meter")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("#transfer")).toBeInViewport({ ratio: 1 });
   await expect(page.locator("#openSettings")).toBeDisabled();
   await expect(page.locator("#pick")).toBeDisabled();
   expect(
@@ -152,6 +152,7 @@ test("slow upload, error and duplicate show distinct counts and keep controls vi
   await expect(page.locator("#stage")).toContainText("容量不足");
   await expect(page.locator("#results")).toContainText("失敗 1");
   await expect(page.locator("#total")).toContainText("0 / 55件");
+  await page.locator("#showTransfer").click();
   await page.locator("#choices summary").click();
   await page.locator("#all").uncheck();
   for (const i of [0, 1])
@@ -278,6 +279,10 @@ test("duplicate receipts update each page immediately without any PUT", async ({
 }) => {
   await setup(page, "wifi");
   const gate = Promise.withResolvers<void>();
+  let lists = 0;
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/api/media") lists++;
+  });
   let checks = 0;
   const writes: string[] = [];
   await page.route("**/api/uploads**", async (route) => {
@@ -299,6 +304,7 @@ test("duplicate receipts update each page immediately without any PUT", async ({
     timeout: 12000,
   });
   await expect(page.locator('[data-saved="existing"]')).toHaveCount(50);
+  await page.locator("#showTransfer").click();
   await page.locator("#choices summary").click();
   await page.locator("#nextPage").click();
   await expect(page.locator('[data-saved="existing"]')).toHaveText("保存済み");
@@ -306,6 +312,10 @@ test("duplicate receipts update each page immediately without any PUT", async ({
   gate.resolve();
   await expect(page.locator("#results")).toContainText("保存済み 52");
   expect(writes).toEqual(Array(52).fill("POST"));
+  await page.locator("#dismiss").click();
+  await page.locator("#transferAction").click();
+  await expect(page.locator("#transfer")).toBeHidden();
+  expect(lists).toBe(0);
 });
 
 test("Wi-Fi opt-in is per browser and per member", async ({
@@ -419,4 +429,66 @@ test("stored Wi-Fi setting and a restriction from another tab both block cellula
   );
   await expect(page.locator("#begin")).toBeDisabled();
   await expect(page.locator("#wifi")).toBeChecked();
+});
+
+test("転送中の一覧操作と完了後の反映でキューを重複させない", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 520 });
+  const lists: string[] = [],
+    writes: string[] = [];
+  page.on("request", (r) => {
+    const url = new URL(r.url());
+    if (url.pathname === "/api/media") lists.push(url.search);
+    if (r.method() !== "GET") writes.push(r.method());
+  });
+  await setup(page, "wifi");
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/uploads/*/finish", async (route) => {
+    await gate.promise;
+    await route.continue();
+  });
+  const pick = page.waitForEvent("filechooser");
+  await page.locator("#pick").click();
+  await page.locator("#pickFiles").click();
+  await (await pick).setFiles(
+    ["night.jpg", "copy.jpg"].map((name) => ({
+      name,
+      mimeType: "image/jpeg",
+      buffer: readFileSync(jpeg),
+    })),
+  );
+  await page.getByRole("button", { name: "バックアップ開始" }).click();
+  const dock = page.locator("#transfer");
+  await expect(page.locator("#addition")).toBeHidden();
+  await expect(dock).toContainText("保存を確認中");
+  await expect(dock).toBeInViewport({ ratio: 1 });
+  await page.locator("#showTransfer").click();
+  await expect(page.locator("#addition")).toBeVisible();
+  await page.locator("#dismiss").click();
+  const first = page.locator("[data-id=dawn]");
+  await first.hover();
+  await page.mouse.down();
+  await expect(page.locator("#selection")).toContainText("1件選択中");
+  await page.mouse.up();
+  await page.locator("[data-id=forest]").tap();
+  await expect(page.locator("#selection")).toContainText("2件選択中");
+  await page.getByText("選択終了").click();
+  expect(lists).toEqual([""]);
+  await page.locator("#calendar summary").click();
+  await page.locator("#calendar button").last().click();
+  await expect(page.locator("#calendar summary")).toHaveText("撮影日不明");
+  await expect(dock).toContainText("バックアップ中");
+  await first.tap();
+  await expect(page.locator("#preview")).toBeVisible();
+  gate.resolve();
+  await expect(dock).toContainText("新規 1 ・ 保存済み 1");
+  await expect(page.locator("#preview")).toBeVisible();
+  await page.locator("#preview form button").first().click();
+  expect(writes).toEqual(["POST", "PUT", "PUT", "POST"]);
+  expect(lists).toEqual(["", "?period=unknown"]);
+  await page.getByRole("button", { name: "一覧に反映" }).click();
+  await expect(page.locator("section button")).toHaveCount(4);
+  expect(lists).toEqual(["", "?period=unknown", "?period=unknown"]);
+  await expect(dock).toBeHidden();
 });
