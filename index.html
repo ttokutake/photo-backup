@@ -8,58 +8,6 @@
 <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="icon" href="/icon-192.png">
-<script type="module" src="/src/main.ts"></script>
+<script type="module" src="/src/main.tsx"></script>
 </head>
-<body>
-<header><svg width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="9" fill="#18635a"/><circle cx="21" cy="10" r="3" fill="#ffe8a7"/><path d="M5 22L12 12L18 20L22 16L27 23H5Z" fill="white"/></svg>Photo Backup<small hidden>合成データ</small><button type="button" id="openSettings" aria-haspopup="dialog" disabled>設定</button></header>
-<main>
-<div class="toolbar"><h1>ライブラリ</h1><button type="button" id="pick" disabled>＋ 追加</button><button type="button" id="select" disabled>選択</button></div>
-<input id="files" type="file" accept="image/*,video/*" multiple hidden>
-<input id="directory" type="file" webkitdirectory multiple hidden>
-<button type="button" id="folder" hidden disabled>フォルダから一括追加</button>
-<p id="scanning" hidden aria-live="polite"></p>
-<div id="backup" hidden>
-<div id="meter">
-<p id="connection" aria-live="polite"></p>
-<p id="total" aria-live="polite"></p>
-<div id="details" hidden>
-<progress id="progress" aria-label="処理済み件数"></progress>
-<p id="results"></p>
-<p id="volume"></p>
-<div id="current"></div>
-<strong id="stage"></strong>
-</div>
-<div class="toolbar"><button type="button" id="dismiss">取り消す</button><button type="button" id="begin">バックアップ開始</button></div>
-</div>
-<h2>バックアップする項目</h2>
-<p><span id="destination"></span>処理中はこの画面を開いたままにしてください。</p>
-<div class="toolbar"><label><input type="checkbox" id="all">全選択</label><button type="button" id="clearFiles">候補をクリア</button></div>
-<p id="excluded" aria-live="polite"></p>
-<div id="candidates"></div>
-<div class="toolbar" id="pages" hidden><button type="button" id="backPage">前へ</button><b id="range"></b><button type="button" id="nextPage">次へ</button></div>
-
-</div>
-<div id="library">
-<div class="toolbar" id="selection" hidden><output>0件選択中</output><button type="button" id="inspect" disabled>選択分を見る</button></div>
-<nav aria-label="表示する項目">
-<button type="button" aria-pressed="true">すべて</button>
-<button type="button" aria-pressed="false">写真</button>
-<button type="button" aria-pressed="false">動画</button>
-<button type="button" aria-pressed="false">共有中</button>
-</nav>
-<p role="status"></p><button type="button" id="retry" hidden>再読み込み</button>
-<div id="gallery"></div><button type="button" id="more" hidden>さらに読み込む</button>
-</div>
-</main>
-<dialog id="preview" aria-labelledby="title">
-<form method="dialog"><h2 id="title">プレビュー</h2><button type="button" id="share" hidden>相手に共有</button><button type="submit">閉じる</button></form>
-<div id="viewer"></div>
-<footer><button type="button" id="prev" aria-label="前へ">‹</button><a href="/" download>原本をダウンロード ↓</a><button type="button" id="next" aria-label="次へ">›</button></footer>
-</dialog>
-<dialog id="settings" aria-labelledby="settingsTitle">
-<form method="dialog"><h2 id="settingsTitle">設定</h2><button type="submit">完了</button></form>
-<label id="network"><input type="checkbox" id="wifi" autocomplete="off">Wi-Fi 接続時のみ送信</label>
-<p>このブラウザで自分のバックアップにのみ適用します。</p>
-<p id="networkStatus" aria-live="polite"></p>
-</dialog>
-</body></html>
+<body><div id="root"></div></body></html>

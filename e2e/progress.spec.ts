@@ -384,3 +384,30 @@ test("mobile header opens settings without refreshing the library", async ({
   await expect(page.locator("#begin")).toBeEnabled();
   expect(lists).toBe(1);
 });
+
+test("stored Wi-Fi setting and a restriction from another tab both block cellular uploads", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("photo-backup:wifi:a", "1"),
+  );
+  await setup(page, "cellular");
+  await expect(page.locator("#wifi")).toBeChecked();
+  await page.locator("#files").setInputFiles(jpeg);
+  await expect(page.locator("#begin")).toBeDisabled();
+  await page.locator("#openSettings").click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator("#wifi").uncheck();
+  await page.locator("#settings button").click();
+  await expect(page.locator("#begin")).toBeEnabled();
+  await page.evaluate(() =>
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "photo-backup:wifi:a",
+        newValue: "1",
+      }),
+    ),
+  );
+  await expect(page.locator("#begin")).toBeDisabled();
+  await expect(page.locator("#wifi")).toBeChecked();
+});

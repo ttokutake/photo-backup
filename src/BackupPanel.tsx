@@ -1,0 +1,590 @@
+import { Component, createRef, type ReactNode } from "react";
+import { flushSync } from "react-dom";
+import { maxFile } from "../shared/backup";
+import {
+  type Candidate,
+  format,
+  type Progress,
+  runBackup,
+  size,
+} from "./backup";
+
+const pageSize = 50;
+const network = () =>
+  (navigator as Navigator & { connection?: EventTarget & { type?: string } })
+    .connection;
+const supportsFolder = "webkitdirectory" in HTMLInputElement.prototype;
+function connection(wifi: boolean) {
+  const type = network()?.type;
+  const blocked = !navigator.onLine || (wifi && type !== "wifi");
+  const notice = !navigator.onLine
+    ? "オフラインです。接続後に操作してください。"
+    : !wifi
+      ? "Wi-Fi 制限なし ・ モバイル通信料にご注意ください。"
+      : type === "wifi"
+        ? "Wi-Fi 接続を確認しました。"
+        : !type || type === "unknown"
+          ? "Wi-Fi を確認できないため送信を停止しています。端末のモバイルデータ通信をオフにしてから制限を解除してください。"
+          : "Wi-Fi 未接続のため送信できません。";
+  return { blocked, notice };
+}
+function preferenceKey(member: string) {
+  return `photo-backup:wifi:${member}`;
+}
+function preference(member: string) {
+  try {
+    return {
+      wifi: localStorage.getItem(preferenceKey(member)) === "1",
+      temporary: false,
+    };
+  } catch {
+    return { wifi: true, temporary: true };
+  }
+}
+
+type Props = {
+  member: string;
+  local: boolean;
+  refresh: () => void;
+  children: ReactNode;
+  select: ReactNode;
+};
+function empty() {
+  return {
+    candidates: [] as Candidate[],
+    offset: 0,
+    skipped: 0,
+    emptyFolder: false,
+    scanning: "",
+    reading: false,
+    progress: null as Progress | null,
+    running: false,
+    stopping: "",
+    resume: false,
+    started: false,
+  };
+}
+type State = ReturnType<typeof empty> & {
+  wifi: boolean;
+  temporary: boolean;
+  blocked: boolean;
+  notice: string;
+};
+export class Backup extends Component<Props, State> {
+  state: State = {
+    ...empty(),
+    wifi: false,
+    temporary: false,
+    ...connection(false),
+  };
+  private settings = createRef<HTMLDialogElement>();
+  private meter = createRef<HTMLDivElement>();
+  private files = createRef<HTMLInputElement>();
+  private directory = createRef<HTMLInputElement>();
+  private scan: FileList | null = null;
+  private openedBy = "";
+  private owner = "";
+  private run?: { controller: AbortController; queue: Candidate[] };
+  // File pickers also dispatch non-bubbling change and cancel events.
+  private fileChange = (event: Event) => {
+    if (event.currentTarget instanceof HTMLInputElement)
+      void this.add(event.currentTarget);
+  };
+  componentDidMount() {
+    for (const input of [this.files.current, this.directory.current]) {
+      input?.addEventListener("change", this.fileChange);
+      input?.addEventListener("cancel", this.cancel);
+    }
+    window.addEventListener("storage", this.storage);
+    window.addEventListener("offline", this.checkConnection);
+    window.addEventListener("online", this.checkConnection);
+    network()?.addEventListener("change", this.checkConnection);
+  }
+  componentWillUnmount() {
+    for (const input of [this.files.current, this.directory.current]) {
+      input?.removeEventListener("change", this.fileChange);
+      input?.removeEventListener("cancel", this.cancel);
+    }
+    window.removeEventListener("storage", this.storage);
+    window.removeEventListener("offline", this.checkConnection);
+    window.removeEventListener("online", this.checkConnection);
+    network()?.removeEventListener("change", this.checkConnection);
+    this.run?.controller.abort();
+    this.scan = null;
+  }
+  componentDidUpdate(prev: Props) {
+    const { member } = this.props;
+    if (!member || member === prev.member) return;
+    if (this.owner !== member) this.clear();
+    if (this.owner !== member || !this.state.temporary) {
+      const pref = preference(member);
+      this.setState({ ...pref, ...connection(pref.wifi) });
+    }
+    this.owner = member;
+  }
+  clear(preserve = false) {
+    this.settings.current?.close();
+    const active = this.run;
+    this.run = undefined;
+    active?.controller.abort();
+    if (preserve) {
+      if (active)
+        this.setState(({ progress }) => ({
+          candidates: active.queue.map((c) =>
+            c.status === "処理中" ? { ...c, status: "一時停止" } : c,
+          ),
+          running: false,
+          stopping: "",
+          resume: true,
+          progress: progress && {
+            ...progress,
+            stage: "画面を離れたため中断しました。再開できます。",
+          },
+        }));
+      return;
+    }
+    this.scan = null;
+    for (const source of [this.files.current, this.directory.current])
+      if (source) source.value = "";
+    this.setState(empty());
+  }
+  private storage = (event: StorageEvent) => {
+    if (event.key === preferenceKey(this.owner) && event.newValue === "1") {
+      flushSync(() => this.setState({ wifi: true }));
+      this.checkConnection();
+    }
+  };
+  private checkConnection = () => {
+    const status = connection(this.state.wifi);
+    if (this.run && status.blocked) {
+      this.run.controller.abort("connection");
+      this.setState({ stopping: "接続が変わったため停止中…" });
+    }
+    if (
+      this.state.blocked !== status.blocked ||
+      this.state.notice !== status.notice
+    )
+      this.setState(status);
+  };
+  private setWifi = (wifi: boolean) => {
+    if (
+      !wifi &&
+      !window.confirm(
+        "Wi-Fi 制限を解除するとモバイル通信料がかかる場合があります。この端末で制限を解除しますか？",
+      )
+    )
+      return;
+    try {
+      localStorage.setItem(preferenceKey(this.owner), wifi ? "1" : "0");
+      this.setState({ temporary: false });
+    } catch {
+      this.setState({ temporary: true });
+    }
+    this.setState({ wifi, ...connection(wifi) });
+  };
+  private choose = (source: HTMLInputElement | null) => {
+    this.openedBy = this.props.member;
+    this.setState({
+      scanning: "端末からのファイル一覧を待っています。まだ送信していません。",
+    });
+    source?.click();
+  };
+  private cancel = () => {
+    this.openedBy = "";
+    this.setState({ scanning: "" });
+  };
+  private add = async (source: HTMLInputElement) => {
+    const files = source.files;
+    const changed = this.openedBy && this.openedBy !== this.owner;
+    this.openedBy = "";
+    if (this.scan) return;
+    if (!files || this.run || !this.owner || changed) {
+      source.value = "";
+      this.setState({ scanning: "" });
+      return;
+    }
+    this.scan = files;
+    const total = files.length;
+    let last = 0;
+    const additions: Candidate[] = [];
+    for (let i = 0; i < total; i++) {
+      if (
+        total > 250 &&
+        i % 100 === 0 &&
+        (!i || performance.now() - last >= 40)
+      ) {
+        flushSync(() =>
+          this.setState({
+            reading: true,
+            scanning: `候補を確認中 ${i} / ${total}件 ・ 未送信`,
+          }),
+        );
+        await new Promise((resolve) => setTimeout(resolve, 16));
+        if (this.scan !== files) return;
+        last = performance.now();
+      }
+      const file = files[i];
+      const type = format(file);
+      if (type && file.size && file.size <= maxFile)
+        additions.push({
+          key: this.state.candidates.length + i + this.state.skipped,
+          file,
+          type,
+          checked: true,
+          done: false,
+        });
+    }
+    source.value = "";
+    this.scan = null;
+    this.setState((s) => ({
+      candidates: s.candidates.concat(additions),
+      skipped: s.skipped + total - additions.length,
+      emptyFolder: source === this.directory.current && !total,
+      reading: false,
+      scanning: "",
+      progress: null,
+      resume: false,
+    }));
+    this.checkConnection();
+  };
+  private start = async () => {
+    if (this.run) {
+      this.run.controller.abort();
+      this.setState({ stopping: "停止中…" });
+      return;
+    }
+    this.checkConnection();
+    const { member } = this.props;
+    const { candidates, wifi } = this.state;
+    if (
+      !member ||
+      member !== this.owner ||
+      this.scan ||
+      connection(wifi).blocked ||
+      !candidates.some((c) => c.checked && !c.done)
+    )
+      return;
+    const controller = new AbortController();
+    // The transfer owns its working copy. Never mutate React's selected files.
+    const queue = candidates.map((c) => ({ ...c }));
+    this.run = { controller, queue };
+    this.setState({ running: true, started: true }, () =>
+      this.meter.current?.scrollIntoView({ block: "start" }),
+    );
+    const stopped = await runBackup(
+      queue,
+      member,
+      controller.signal,
+      this.checkConnection,
+      (progress) => {
+        if (controller === this.run?.controller) this.setState({ progress });
+      },
+    );
+    if (controller !== this.run?.controller) return;
+    this.run = undefined;
+    this.setState({
+      candidates: queue,
+      running: false,
+      stopping: "",
+      resume: !!stopped,
+      offset: stopped
+        ? Math.floor(queue.indexOf(stopped) / pageSize) * pageSize
+        : this.state.offset,
+    });
+    this.checkConnection();
+  };
+  private change = (checked: boolean, one?: Candidate) => {
+    this.setState((s) => ({
+      progress: null,
+      resume: false,
+      candidates: s.candidates.map((c) =>
+        c.done || (one && one !== c) ? c : { ...c, checked },
+      ),
+    }));
+  };
+  render() {
+    const { member, local, children, select, refresh } = this.props;
+    const active = !!member && member === this.owner;
+    const {
+      candidates,
+      skipped,
+      offset,
+      emptyFolder,
+      reading,
+      scanning,
+      running,
+      progress,
+      stopping,
+      resume,
+      started,
+    } = active ? this.state : empty();
+    const { blocked, notice, temporary, wifi } = this.state;
+    const warning =
+      notice +
+      (temporary ? " 設定を保存できません。次回も確認してください。" : "");
+    const busy = !active || running || reading;
+    const panel = !reading && !!(candidates.length || skipped || emptyFolder);
+    let selected = 0,
+      bytes = 0,
+      available = 0;
+    if (!running)
+      for (const c of candidates) {
+        if (c.done) continue;
+        available++;
+        if (c.checked) {
+          selected++;
+          bytes += c.file.size;
+        }
+      }
+    const end = Math.min(offset + pageSize, candidates.length);
+    const processed = progress ? progress.saved + progress.duplicates : 0;
+    return (
+      <>
+        <header>
+          <svg
+            width="30"
+            height="30"
+            viewBox="0 0 32 32"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect x="1" y="1" width="30" height="30" rx="9" fill="#18635a" />
+            <circle cx="21" cy="10" r="3" fill="#ffe8a7" />
+            <path d="M5 22L12 12L18 20L22 16L27 23H5Z" fill="white" />
+          </svg>
+          Photo Backup<small hidden={!local}>合成データ</small>
+          <button
+            type="button"
+            id="openSettings"
+            aria-haspopup="dialog"
+            disabled={busy}
+            onClick={() => {
+              this.checkConnection();
+              this.settings.current?.showModal();
+            }}
+          >
+            設定
+          </button>
+        </header>
+        <main>
+          <div className="toolbar">
+            <h1>ライブラリ</h1>
+            <button
+              type="button"
+              id="pick"
+              disabled={busy}
+              onClick={() => this.choose(this.files.current)}
+            >
+              ＋ 追加
+            </button>
+            {!panel && select}
+          </div>
+          <input
+            id="files"
+            ref={this.files}
+            type="file"
+            accept="image/*,video/*"
+            multiple
+            hidden
+          />
+          <input
+            id="directory"
+            ref={this.directory}
+            type="file"
+            {...{ webkitdirectory: "" }}
+            multiple
+            hidden
+          />
+          <button
+            type="button"
+            id="folder"
+            hidden={!supportsFolder}
+            disabled={busy}
+            onClick={() => this.choose(this.directory.current)}
+          >
+            フォルダから一括追加
+          </button>
+          <p id="scanning" hidden={!scanning} aria-live="polite">
+            {scanning}
+          </p>
+          <div id="backup" hidden={!panel}>
+            <div id="meter" ref={this.meter}>
+              <p
+                id="connection"
+                aria-live="polite"
+                hidden={!blocked && !temporary}
+              >
+                {blocked || temporary ? warning : ""}
+              </p>
+              <p id="total" aria-live="polite">
+                {progress
+                  ? processed === progress.total
+                    ? `完了・保存済み ${processed}件`
+                    : `処理済み ${processed} / ${progress.total}件（${Math.floor((processed * 100) / progress.total)}%）`
+                  : `${selected}件 ・ ${size(bytes)}`}
+              </p>
+              <div id="details" hidden={!progress}>
+                <progress
+                  id="progress"
+                  aria-label="処理済み件数"
+                  value={processed}
+                  max={progress?.total ?? 1}
+                />
+                <p id="results">
+                  {progress &&
+                    `新規 ${progress.saved} ・ 保存済み ${progress.duplicates} ・ 失敗 ${progress.failed}`}
+                </p>
+                <p id="volume">
+                  {progress &&
+                    `処理済み ${size(progress.processedBytes)} / ${size(progress.bytes)}\n原本の送信確認済み ${size(progress.sent)}`}
+                </p>
+                <div id="current">{progress?.current}</div>
+                <strong id="stage">{stopping || progress?.stage}</strong>
+              </div>
+              <div className="toolbar">
+                <button
+                  type="button"
+                  id="dismiss"
+                  disabled={busy}
+                  onClick={refresh}
+                >
+                  {started && !running ? "一覧へ" : "取り消す"}
+                </button>
+                <button
+                  type="button"
+                  id="begin"
+                  disabled={running ? !!stopping : !selected || blocked || busy}
+                  onClick={this.start}
+                >
+                  {running ? "一時停止" : resume ? "再開" : "バックアップ開始"}
+                </button>
+              </div>
+            </div>
+            <h2>バックアップする項目</h2>
+            <p>
+              <span id="destination">
+                {local
+                  ? "ローカル試験用です。合成データだけを選んでください。"
+                  : "開始すると非公開の B2 に送信します。"}
+              </span>
+              処理中はこの画面を開いたままにしてください。
+            </p>
+            <div className="toolbar">
+              <label>
+                <input
+                  type="checkbox"
+                  id="all"
+                  disabled={busy || !available}
+                  checked={selected > 0 && selected === available}
+                  ref={(el) => {
+                    if (el)
+                      el.indeterminate = selected > 0 && selected < available;
+                  }}
+                  onChange={(e) => this.change(e.target.checked)}
+                />
+                全選択
+              </label>
+              <button
+                type="button"
+                id="clearFiles"
+                disabled={busy}
+                onClick={() =>
+                  candidates.some((c) => c.done) ? refresh() : this.clear()
+                }
+              >
+                候補をクリア
+              </button>
+            </div>
+            <p
+              id="excluded"
+              hidden={!skipped && !emptyFolder}
+              aria-live="polite"
+            >
+              {emptyFolder && "選んだフォルダにファイルがありません。"}
+              {skipped > 0 && `対象外 ${skipped}件（非対応形式・空・15 GB超）`}
+            </p>
+            <div id="candidates" key={offset}>
+              {(running && this.run ? this.run.queue : candidates)
+                .slice(offset, end)
+                .map((c) => (
+                  <label key={c.key}>
+                    <input
+                      type="checkbox"
+                      checked={c.checked}
+                      disabled={c.done || busy}
+                      onChange={(e) => this.change(e.target.checked, c)}
+                    />
+                    {c.file.webkitRelativePath || c.file.name}
+                    <span
+                      data-saved={
+                        c.done
+                          ? c.status === "保存済み"
+                            ? "existing"
+                            : "new"
+                          : undefined
+                      }
+                    >
+                      {c.status ?? size(c.file.size)}
+                    </span>
+                  </label>
+                ))}
+            </div>
+            <div
+              className="toolbar"
+              id="pages"
+              hidden={candidates.length <= pageSize}
+            >
+              <button
+                type="button"
+                id="backPage"
+                disabled={!offset}
+                onClick={() => this.setState({ offset: offset - pageSize })}
+              >
+                前へ
+              </button>
+              <b id="range">
+                {offset + 1}–{end} / {candidates.length}件
+              </b>
+              <button
+                type="button"
+                id="nextPage"
+                disabled={end === candidates.length}
+                onClick={() => this.setState({ offset: offset + pageSize })}
+              >
+                次へ
+              </button>
+            </div>
+          </div>
+          <div id="library" hidden={panel}>
+            {children}
+          </div>
+        </main>
+        <dialog
+          id="settings"
+          ref={this.settings}
+          aria-labelledby="settingsTitle"
+        >
+          <form method="dialog">
+            <h2 id="settingsTitle">設定</h2>
+            <button type="submit">完了</button>
+          </form>
+          <label id="network">
+            <input
+              type="checkbox"
+              id="wifi"
+              autoComplete="off"
+              checked={wifi}
+              disabled={busy}
+              onChange={(e) => this.setWifi(e.target.checked)}
+            />
+            Wi-Fi 接続時のみ送信
+          </label>
+          <p>このブラウザで自分のバックアップにのみ適用します。</p>
+          <p id="networkStatus" aria-live="polite">
+            {warning}
+          </p>
+        </dialog>
+      </>
+    );
+  }
+}
