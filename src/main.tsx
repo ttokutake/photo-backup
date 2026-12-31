@@ -194,13 +194,9 @@ function Viewer({
           ) : (
             <small>共有された項目</small>
           )}
-          <a
-            href={`${path}download`}
-            download
-            aria-label="原本を保存（ダウンロード）"
-          >
+          <a href={`${path}download`} download>
             <Icon name="save" />
-            原本を保存
+            ダウンロード
           </a>
           <button
             type="button"
