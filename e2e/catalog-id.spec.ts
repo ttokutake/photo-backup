@@ -67,7 +67,7 @@ for (const denied of [false, true])
     );
     const before = count;
     await page.locator("#openSettings").click();
-    await page.locator("#catalog summary").click();
+    await page.locator("#admin summary").click();
     const field = page.getByRole("textbox", { name: "目録 ID" });
     await expect(field).toHaveValue(id);
     const copy = page.getByRole("button", { name: "目録 ID をコピー" });

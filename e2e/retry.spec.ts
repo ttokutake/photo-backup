@@ -186,9 +186,11 @@ test("pause and Wi-Fi loss cancel scheduled retry without automatic restart", as
     });
   });
   await pick(page);
-  await page.locator("#addition").getByRole("button", { name: "設定" }).click();
+  await page.locator("#dismiss").click();
+  await page.locator("#openSettings").click();
   await page.locator("#wifi").check();
   await page.locator("#settings form button").click();
+  await page.locator("#pick").click();
   let calls = 0;
   await page.route("**/api/uploads", async (route) => {
     calls++;

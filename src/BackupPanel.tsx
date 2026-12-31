@@ -8,6 +8,7 @@ import {
   runBackup,
   size,
 } from "./backup";
+import { Icon } from "./Icon";
 
 const pageSize = 50;
 const network = () =>
@@ -58,8 +59,8 @@ function CatalogId({ id }: { id: string }) {
     }
   }
   return (
-    <details id="catalog">
-      <summary>目録 ID</summary>
+    <div id="catalog">
+      <b>目録 ID</b>
       <textarea
         ref={field}
         aria-label="目録 ID"
@@ -73,7 +74,7 @@ function CatalogId({ id }: { id: string }) {
         目録 ID をコピー
       </button>
       <p aria-live="polite">{message}</p>
-    </details>
+    </div>
   );
 }
 
@@ -161,10 +162,11 @@ export class Backup extends Component<Props, State> {
     if (!member || member === prev.member) return;
     if (this.owner !== member) this.clear();
     else if (
-      this.state.candidates.length ||
-      this.state.scanning ||
-      this.state.skipped ||
-      this.state.emptyFolder
+      !this.dismissed &&
+      (this.state.candidates.length ||
+        this.state.scanning ||
+        this.state.skipped ||
+        this.state.emptyFolder)
     )
       this.addition.current?.showModal();
     if (this.owner !== member || !this.state.temporary) {
@@ -195,6 +197,7 @@ export class Backup extends Component<Props, State> {
         }));
       return;
     }
+    this.dismissed = false;
     this.scan = null;
     for (const source of [this.files.current, this.directory.current])
       if (source) source.value = "";
@@ -207,7 +210,7 @@ export class Backup extends Component<Props, State> {
       this.run ||
       this.state.resetting ||
       !window.confirm(
-        "試用目録の保存記録・予約・使用量・共有・本人登録をすべて消します。B2 の原本は残りますが、アプリからは開けなくなります。他の端末での操作を止めてから初期化してください。",
+        "試用目録の保存記録・予約・使用量・共有・本人登録をすべて消します。保存先の原本は残りますが、アプリからは開けなくなります。他の端末での操作を止めてから初期化してください。",
       )
     )
       return;
@@ -279,9 +282,13 @@ export class Backup extends Component<Props, State> {
     this.setState({ settingsOpen: true, resetNotice: "" });
     this.settings.current?.showModal();
   };
+  private dismissed = false;
   private dismiss = () => {
-    if (this.state.started) this.props.refresh();
-    else this.clear();
+    if (this.state.started && !this.state.resume) this.props.refresh();
+    else if (this.state.candidates.length) {
+      this.dismissed = true;
+      this.addition.current?.close();
+    } else this.clear();
   };
   private choose = (source: HTMLInputElement | null) => {
     this.openedBy = this.props.member;
@@ -451,37 +458,42 @@ export class Backup extends Component<Props, State> {
             fill="none"
             aria-hidden="true"
           >
-            <rect x="1" y="1" width="30" height="30" rx="9" fill="#18635a" />
-            <circle cx="21" cy="10" r="3" fill="#ffe8a7" />
+            <rect x="1" y="1" width="30" height="30" rx="9" fill="#ac365f" />
+            <circle cx="21" cy="10" r="3" fill="#ffdbb7" />
             <path d="M5 22L12 12L18 20L22 16L27 23H5Z" fill="white" />
           </svg>
-          Photo Backup<small hidden={!local}>合成データ</small>
+          <div>
+            <h1>Photo Backup</h1>
+            <small hidden={!local}>合成データ</small>
+          </div>
           <button
             type="button"
             id="openSettings"
+            aria-label="設定"
             aria-haspopup="dialog"
             disabled={busy}
             onClick={this.openSettings}
           >
-            設定
+            <Icon name="settings" />
+          </button>
+          <button
+            type="button"
+            id="pick"
+            aria-haspopup="dialog"
+            disabled={busy}
+            onClick={() => {
+              this.dismissed = false;
+              this.addition.current?.showModal();
+            }}
+          >
+            <Icon name="plus" />
+            追加
           </button>
         </header>
         <main>
           {active && !this.state.settingsOpen && this.state.resetNotice && (
             <p role="status">{this.state.resetNotice}</p>
           )}
-          <div className="toolbar">
-            <h1>ライブラリ</h1>
-            <button
-              type="button"
-              id="pick"
-              disabled={busy}
-              aria-haspopup="dialog"
-              onClick={() => this.addition.current?.showModal()}
-            >
-              ＋ 追加
-            </button>
-          </div>
           <dialog
             id="addition"
             aria-labelledby="additionTitle"
@@ -493,47 +505,66 @@ export class Backup extends Component<Props, State> {
             }}
           >
             <div className="toolbar">
-              <h2 id="additionTitle">写真・動画の追加</h2>
-              <button type="button" disabled={busy} onClick={this.openSettings}>
-                設定
-              </button>
-              <button type="button" disabled={busy} onClick={this.dismiss}>
-                閉じる
+              <h2 id="additionTitle">
+                {running
+                  ? "バックアップ中"
+                  : resume
+                    ? "一時停止中"
+                    : progress
+                      ? "バックアップ完了"
+                      : panel
+                        ? "追加内容の確認"
+                        : "写真・動画を追加"}
+              </h2>
+              <button
+                type="button"
+                id="dismiss"
+                disabled={busy}
+                onClick={this.dismiss}
+              >
+                {started && !resume && !running ? "一覧へ" : "閉じる"}
               </button>
             </div>
-            <button
-              type="button"
-              id="pickFiles"
-              disabled={busy}
-              onClick={() => this.choose(this.files.current)}
+            <div
+              className={panel ? "compact" : "methods"}
+              hidden={!!progress || running}
             >
-              写真・動画を選ぶ
-            </button>
-            <input
-              id="files"
-              ref={this.files}
-              type="file"
-              accept="image/*,video/*"
-              multiple
-              hidden
-            />
-            <input
-              id="directory"
-              ref={this.directory}
-              type="file"
-              {...{ webkitdirectory: "" }}
-              multiple
-              hidden
-            />
-            <button
-              type="button"
-              id="folder"
-              hidden={!supportsFolder}
-              disabled={busy}
-              onClick={() => this.choose(this.directory.current)}
-            >
-              フォルダから一括追加
-            </button>
+              <button
+                type="button"
+                id="pickFiles"
+                disabled={busy}
+                onClick={() => this.choose(this.files.current)}
+              >
+                <Icon name="photo" />
+                写真・動画を選ぶ
+              </button>
+              <input
+                id="files"
+                ref={this.files}
+                type="file"
+                accept="image/*,video/*"
+                multiple
+                hidden
+              />
+              <input
+                id="directory"
+                ref={this.directory}
+                type="file"
+                {...{ webkitdirectory: "" }}
+                multiple
+                hidden
+              />
+              <button
+                type="button"
+                id="folder"
+                hidden={!supportsFolder}
+                disabled={busy}
+                onClick={() => this.choose(this.directory.current)}
+              >
+                <Icon name="folder" />
+                フォルダから一括追加
+              </button>
+            </div>
             <p id="scanning" hidden={!scanning} aria-live="polite">
               {scanning}
             </p>
@@ -562,7 +593,7 @@ export class Backup extends Component<Props, State> {
                   />
                   <p id="results">
                     {progress &&
-                      `新規 ${progress.saved} ・ 保存済み ${progress.duplicates} ・ 失敗 ${progress.failed}`}
+                      `新規 ${progress.saved} ・ 保存済み ${progress.duplicates} ・ 失敗 ${progress.failed} ・ 残り ${progress.total - processed}件`}
                   </p>
                   <p id="volume">
                     {progress &&
@@ -572,17 +603,11 @@ export class Backup extends Component<Props, State> {
                   <strong id="stage">{stopping || progress?.stage}</strong>
                 </div>
                 <div className="toolbar">
-                  <button
-                    type="button"
-                    id="dismiss"
-                    disabled={busy}
-                    onClick={this.dismiss}
-                  >
-                    {started && !running ? "一覧へ" : "取り消す"}
-                  </button>
+                  {" "}
                   <button
                     type="button"
                     id="begin"
+                    hidden={!!progress && !running && !resume && !available}
                     disabled={
                       running ? !!stopping : !selected || blocked || busy
                     }
@@ -596,41 +621,12 @@ export class Backup extends Component<Props, State> {
                   </button>
                 </div>
               </div>
-              <h2>バックアップする項目</h2>
-              <p>
-                <span id="destination">
-                  {local
-                    ? "ローカル試験用です。合成データだけを選んでください。"
-                    : "開始すると非公開の B2 に送信します。"}
-                </span>
-                処理中はこの画面を開いたままにしてください。
-              </p>
-              <div className="toolbar">
-                <label>
-                  <input
-                    type="checkbox"
-                    id="all"
-                    disabled={busy || !available}
-                    checked={selected > 0 && selected === available}
-                    ref={(el) => {
-                      if (el)
-                        el.indeterminate = selected > 0 && selected < available;
-                    }}
-                    onChange={(e) => this.change(e.target.checked)}
-                  />
-                  全選択
-                </label>
-                <button
-                  type="button"
-                  id="clearFiles"
-                  disabled={busy}
-                  onClick={() =>
-                    candidates.some((c) => c.done) ? refresh() : this.clear()
-                  }
-                >
-                  候補をクリア
-                </button>
-              </div>
+              {(!progress || running || resume) && (
+                <p id="destination">
+                  {local && "合成データのみ。"}
+                  処理中はこの画面を開いたままにしてください。
+                </p>
+              )}
               <p
                 id="excluded"
                 hidden={!skipped && !emptyFolder}
@@ -640,57 +636,87 @@ export class Backup extends Component<Props, State> {
                 {skipped > 0 &&
                   `対象外 ${skipped}件（非対応形式・空・15 GB超）`}
               </p>
-              <div id="candidates" key={offset}>
-                {(running && this.run ? this.run.queue : candidates)
-                  .slice(offset, end)
-                  .map((c) => (
-                    <label key={c.key}>
-                      <input
-                        type="checkbox"
-                        checked={c.checked}
-                        disabled={c.done || busy}
-                        onChange={(e) => this.change(e.target.checked, c)}
-                      />
-                      {c.file.webkitRelativePath || c.file.name}
-                      <span
-                        data-saved={
-                          c.done
-                            ? c.status === "保存済み"
-                              ? "existing"
-                              : "new"
-                            : undefined
-                        }
-                      >
-                        {c.status ?? size(c.file.size)}
-                      </span>
-                    </label>
-                  ))}
-              </div>
-              <div
-                className="toolbar"
-                id="pages"
-                hidden={candidates.length <= pageSize}
-              >
-                <button
-                  type="button"
-                  id="backPage"
-                  disabled={!offset}
-                  onClick={() => this.setState({ offset: offset - pageSize })}
+              <details id="choices" hidden={!candidates.length}>
+                <summary>項目を確認（{candidates.length}件）</summary>
+                <div className="toolbar">
+                  <label>
+                    <input
+                      type="checkbox"
+                      id="all"
+                      disabled={busy || !available}
+                      checked={selected > 0 && selected === available}
+                      ref={(el) => {
+                        if (el)
+                          el.indeterminate =
+                            selected > 0 && selected < available;
+                      }}
+                      onChange={(e) => this.change(e.target.checked)}
+                    />
+                    全選択
+                  </label>
+                  <button
+                    type="button"
+                    id="clearFiles"
+                    disabled={busy}
+                    onClick={() =>
+                      candidates.some((c) => c.done) ? refresh() : this.clear()
+                    }
+                  >
+                    候補をクリア
+                  </button>
+                </div>
+                <div id="candidates" key={offset}>
+                  {(running && this.run ? this.run.queue : candidates)
+                    .slice(offset, end)
+                    .map((c) => (
+                      <label key={c.key}>
+                        <input
+                          type="checkbox"
+                          checked={c.checked}
+                          disabled={c.done || busy}
+                          onChange={(e) => this.change(e.target.checked, c)}
+                        />
+                        {c.file.webkitRelativePath || c.file.name}
+                        <span
+                          data-saved={
+                            c.done
+                              ? c.status === "保存済み"
+                                ? "existing"
+                                : "new"
+                              : undefined
+                          }
+                        >
+                          {c.status ?? size(c.file.size)}
+                        </span>
+                      </label>
+                    ))}
+                </div>
+                <div
+                  className="toolbar"
+                  id="pages"
+                  hidden={candidates.length <= pageSize}
                 >
-                  前へ
-                </button>
-                <b id="range">
-                  {offset + 1}–{end} / {candidates.length}件
-                </b>
-                <button
-                  type="button"
-                  id="nextPage"
-                  disabled={end === candidates.length}
-                  onClick={() => this.setState({ offset: offset + pageSize })}
-                >
-                  次へ
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    id="backPage"
+                    disabled={!offset}
+                    onClick={() => this.setState({ offset: offset - pageSize })}
+                  >
+                    前へ
+                  </button>
+                  <b id="range">
+                    {offset + 1}–{end} / {candidates.length}件
+                  </b>
+                  <button
+                    type="button"
+                    id="nextPage"
+                    disabled={end === candidates.length}
+                    onClick={() => this.setState({ offset: offset + pageSize })}
+                  >
+                    次へ
+                  </button>
+                </div>
+              </details>
             </div>
           </dialog>
           <div id="library">{children}</div>
@@ -726,18 +752,26 @@ export class Backup extends Component<Props, State> {
           <p id="networkStatus" aria-live="polite">
             {warning}
           </p>
-          {active && this.state.settingsOpen && this.props.catalogId && (
-            <CatalogId key={this.props.catalogId} id={this.props.catalogId} />
-          )}
-          <button
-            type="button"
-            disabled={busy || this.state.checkOnClose}
-            onClick={this.resetTrial}
-          >
-            試用データを初期化
-          </button>
-          {this.state.settingsOpen && this.state.resetNotice && (
-            <p role="status">{this.state.resetNotice}</p>
+          {this.state.settingsOpen && (
+            <details id="admin">
+              <summary>試用・管理</summary>
+              {active && this.props.catalogId && (
+                <CatalogId
+                  key={this.props.catalogId}
+                  id={this.props.catalogId}
+                />
+              )}
+              <button
+                type="button"
+                disabled={busy || this.state.checkOnClose}
+                onClick={this.resetTrial}
+              >
+                試用データを初期化
+              </button>
+              {this.state.resetNotice && (
+                <p role="status">{this.state.resetNotice}</p>
+              )}
+            </details>
           )}
         </dialog>
       </>

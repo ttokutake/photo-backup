@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import type { Media } from "../shared/media";
 import { Backup } from "./BackupPanel";
+import { Icon } from "./Icon";
 import "./style.css";
 
 type Preview = { group: Media[]; index: number };
@@ -17,12 +18,18 @@ function Viewer({
   group,
   index,
   member,
-  refresh,
+  update,
   close,
-}: Preview & { member: string; refresh: () => void; close: () => void }) {
+}: Preview & {
+  member: string;
+  update: (item: Media) => void;
+  close: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [position, move] = useState(index);
   const item = group[position];
+  const [details, info] = useState(false);
+  const touch = useRef<{ x: number; y: number } | null>(null);
   const [sharing, setSharing] = useState<{ id: string; failed: boolean }>();
   const [failed, setFailed] = useState("");
 
@@ -38,38 +45,86 @@ function Viewer({
         headers: { "X-Photo-Member": member },
         redirect: "error",
       });
-      if (!result.ok) throw Error();
-      refresh();
+      if (result.status !== 204) throw Error();
+      update({ ...item, shared: !item.shared });
+      setSharing(undefined);
     } catch {
       setSharing({ id: item.id, failed: true });
     }
   }
   function change(i: number) {
+    if (i < 0 || i >= group.length) return;
+    info(false);
     setFailed("");
     move(i);
   }
   const error = () => setFailed(item.id);
   return (
-    <dialog id="preview" ref={dialog} aria-labelledby="title" onClose={close}>
+    <dialog
+      id="preview"
+      ref={dialog}
+      aria-label={item.title}
+      onClose={close}
+      onKeyDown={(event) => {
+        if (
+          event.target instanceof HTMLVideoElement ||
+          event.altKey ||
+          event.metaKey ||
+          event.ctrlKey
+        )
+          return;
+        if (event.key === "ArrowLeft") change(position - 1);
+        if (event.key === "ArrowRight") change(position + 1);
+      }}
+    >
       <form method="dialog">
-        <h2 id="title">{item.title}</h2>
-        {item.mine && (
-          <button
-            type="button"
-            id="share"
-            onClick={share}
-            disabled={sharing?.id === item.id}
-          >
-            {sharing?.id === item.id && sharing.failed
-              ? "失敗・更新してください"
-              : item.shared
-                ? "共有を解除"
-                : "相手に共有"}
-          </button>
-        )}
-        <button type="submit">閉じる</button>
+        <button type="submit" aria-label="閉じる">
+          <Icon name="close" />
+        </button>
+        <b>
+          {position + 1} / {group.length}
+        </b>
+        <button
+          type="button"
+          aria-label="詳細"
+          aria-expanded={details}
+          onClick={() => info(!details)}
+        >
+          <Icon name="info" />
+        </button>
       </form>
-      <div id="viewer">
+      <div
+        id="viewer"
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          touch.current =
+            e.touches.length === 1 &&
+            !(e.target instanceof HTMLVideoElement) &&
+            (window.visualViewport?.scale ?? 1) <= 1
+              ? { x: t.clientX, y: t.clientY }
+              : null;
+        }}
+        onTouchCancel={() => {
+          touch.current = null;
+        }}
+        onTouchEnd={(e) => {
+          const from = touch.current;
+          touch.current = null;
+          if (
+            !from ||
+            e.touches.length ||
+            (window.visualViewport?.scale ?? 1) > 1
+          )
+            return;
+          const end = e.changedTouches[0];
+          const dx = end.clientX - from.x;
+          if (
+            Math.abs(dx) > 55 &&
+            Math.abs(dx) > 2 * Math.abs(end.clientY - from.y)
+          )
+            change(position + (dx < 0 ? 1 : -1));
+        }}
+      >
         {failed === item.id ? (
           "読み込めません。一覧を再読み込みしてください。"
         ) : item.kind === "video" ? (
@@ -92,29 +147,67 @@ function Viewer({
           />
         )}
       </div>
-      <footer>
-        <button
-          type="button"
-          id="prev"
-          aria-label="前へ"
-          disabled={!position}
-          onClick={() => change(position - 1)}
-        >
-          ‹
-        </button>
-        <a href={`${path}download`} download>
-          原本をダウンロード ↓
-        </a>
-        <button
-          type="button"
-          id="next"
-          aria-label="次へ"
-          disabled={position === group.length - 1}
-          onClick={() => change(position + 1)}
-        >
-          ›
-        </button>
-      </footer>
+      <div id="viewerActions">
+        {details && (
+          <div id="metadata">
+            <h2 id="title">{item.title}</h2>
+            <p>
+              保存日 {item.date} ・ {item.kind === "video" ? "動画" : "写真"} ・{" "}
+              {item.mine
+                ? item.shared
+                  ? "共有中"
+                  : "自分のみ"
+                : "相手から共有"}
+            </p>
+          </div>
+        )}
+        {sharing?.id === item.id && sharing.failed && (
+          <p role="alert">共有状態を確認できません。再読み込みしてください。</p>
+        )}
+        <footer>
+          <button
+            type="button"
+            id="prev"
+            aria-label="前へ"
+            disabled={!position}
+            onClick={() => change(position - 1)}
+          >
+            ‹
+          </button>
+          {item.mine ? (
+            <button
+              type="button"
+              id="share"
+              onClick={share}
+              disabled={
+                !!sharing && (!sharing.failed || sharing.id === item.id)
+              }
+            >
+              <Icon name="people" />
+              {item.shared ? "共有を解除" : "相手に共有"}
+            </button>
+          ) : (
+            <small>共有された項目</small>
+          )}
+          <a
+            href={`${path}download`}
+            download
+            aria-label="原本を保存（ダウンロード）"
+          >
+            <Icon name="save" />
+            原本を保存
+          </a>
+          <button
+            type="button"
+            id="next"
+            aria-label="次へ"
+            disabled={position === group.length - 1}
+            onClick={() => change(position + 1)}
+          >
+            ›
+          </button>
+        </footer>
+      </div>
     </dialog>
   );
 }
@@ -272,6 +365,13 @@ function App() {
         <output>{chosen?.size ?? 0}件選択中</output>
         <button
           type="button"
+          disabled={chosen?.size === shown.length}
+          onClick={() => choose(new Set(shown.map((m) => m.id)))}
+        >
+          全選択
+        </button>
+        <button
+          type="button"
           id="inspect"
           disabled={!chosen?.size}
           onClick={() =>
@@ -281,7 +381,7 @@ function App() {
             })
           }
         >
-          選択分を見る
+          選択を表示
         </button>
       </div>
       <nav aria-label="表示する項目" hidden={!!chosen}>
@@ -297,6 +397,12 @@ function App() {
           </button>
         ))}
       </nav>
+      {page && !items.length && (
+        <div className="empty">
+          <Icon name="photo" />
+          <h2>最初の写真を追加</h2>
+        </div>
+      )}
       <p role="status">
         {error
           ? "一覧を取得できません。ログイン状態と接続を確認してください。"
@@ -304,7 +410,9 @@ function App() {
             ? "読み込み中…"
             : shown.length
               ? ""
-              : "表示できる項目がありません"}
+              : items.length
+                ? "この条件に合う項目はありません"
+                : "右上の「追加」から写真や動画をバックアップしましょう。"}
       </p>
       <button type="button" id="retry" hidden={!error} onClick={refresh}>
         再読み込み
@@ -337,6 +445,7 @@ function App() {
                   type="button"
                   key={item.id}
                   data-id={item.id}
+                  aria-label={`${item.title}、${item.kind === "video" ? "動画" : "写真"}${item.shared ? "、共有中" : ""}`}
                   hidden={!visible.has(item.id)}
                   aria-pressed={chosen?.has(item.id)}
                   title="長押しまたは Shift + Enter で選択"
@@ -384,11 +493,19 @@ function App() {
                       thumbnailVersion={item.thumbnailVersion}
                     />
                   )}
-                  <span>
-                    {item.kind === "video" ? "▶ " : ""}
-                    {item.title}
-                  </span>
-                  {item.shared && <small>共有中</small>}
+                  {!item.preview && (
+                    <Icon name={item.kind === "video" ? "video" : "photo"} />
+                  )}
+                  {item.shared && (
+                    <small className="shared">
+                      <Icon name="people" />
+                    </small>
+                  )}
+                  {item.kind === "video" && (
+                    <small className="video">
+                      <Icon name="video" />
+                    </small>
+                  )}
                 </button>
               ))}
             </section>
@@ -408,8 +525,30 @@ function App() {
         <Viewer
           {...preview}
           member={page.member}
-          refresh={refresh}
-          close={() => show(undefined)}
+          update={(updated) => {
+            const replace = (m: Media) => (m.id === updated.id ? updated : m);
+            setPage((current) =>
+              current &&
+              current.member === page.member &&
+              current.catalogId === page.catalogId
+                ? { ...current, items: current.items.map(replace) }
+                : current,
+            );
+            show((current) =>
+              current === preview
+                ? { ...current, group: current.group.map(replace) }
+                : current,
+            );
+          }}
+          close={() => {
+            show(undefined);
+            if (chosen && filter === 3) {
+              const remaining = new Set(
+                [...chosen].filter((id) => visible.has(id)),
+              );
+              choose(remaining.size ? remaining : undefined);
+            }
+          }}
         />
       )}
     </Backup>
