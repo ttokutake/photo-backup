@@ -116,6 +116,8 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
   if (url.pathname === "/api/media") {
     const list = await query();
     const response = new Response(list.body, list);
+    if (list.status === 200)
+      response.headers.set("X-Photo-Catalog-Id", stub.id.toString());
     response.headers.set("X-Photo-Member", slot);
     response.headers.set("X-Photo-Storage", local ? "local" : "b2");
     return response;

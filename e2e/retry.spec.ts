@@ -188,7 +188,7 @@ test("pause and Wi-Fi loss cancel scheduled retry without automatic restart", as
   await pick(page);
   await page.locator("#openSettings").click();
   await page.locator("#wifi").check();
-  await page.locator("#settings button").click();
+  await page.locator("#settings form button").click();
   let calls = 0;
   await page.route("**/api/uploads", async (route) => {
     calls++;

@@ -129,6 +129,21 @@ a {
   font-size: 14px;
   color: #365450;
 }
+#catalog {
+  border-top: 1px solid #dce3df;
+  font-size: 14px;
+}
+#catalog summary {
+  cursor: pointer;
+  line-height: 44px;
+}
+#catalog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 8px;
+  font: 16px / 1.4 monospace;
+  overflow-wrap: anywhere;
+}
 header small[hidden] + #openSettings {
   margin-left: auto;
 }

@@ -129,7 +129,13 @@ function Thumbnail({ id }: { id: string }) {
     />
   );
 }
-type Page = { member: string; local: boolean; items: Media[]; cursor: string };
+type Page = {
+  catalogId?: string;
+  member: string;
+  local: boolean;
+  items: Media[];
+  cursor: string;
+};
 const filters = ["すべて", "写真", "動画", "共有中"];
 function App() {
   const [page, setPage] = useState<Page>();
@@ -176,7 +182,19 @@ function App() {
           (storage !== "local" && storage !== "b2")
         )
           throw Error();
+        const id = result.headers.get("X-Photo-Catalog-Id");
+        const catalogId =
+          result.status === 200 && id && /^[0-9a-f]{64}$/.test(id)
+            ? id
+            : undefined;
+        if (
+          previous?.catalogId &&
+          catalogId &&
+          previous.catalogId !== catalogId
+        )
+          throw Error();
         setPage({
+          catalogId,
           member,
           local: storage === "local",
           cursor: result.headers.get("X-Next") ?? "",
@@ -233,6 +251,7 @@ function App() {
   return (
     <Backup
       ref={backup}
+      catalogId={page?.catalogId}
       member={page?.member ?? ""}
       local={page?.local ?? false}
       refresh={refresh}
