@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 const path = "/api/trial-reset";
@@ -14,6 +14,7 @@ test("settings reset requires confirmation, clears only the catalog and allows a
   await page.goto("/");
   const open = page.locator("#openSettings");
   const reset = page.getByRole("button", { name: "試用データを初期化" });
+  let previous = "";
   for (const i of [1, 2]) {
     const choose = page.waitForEvent("filechooser");
     await page.locator("#pick").click();
@@ -25,7 +26,17 @@ test("settings reset requires confirmation, clears only the catalog and allows a
     await expect(page.locator("section img")).toHaveCount(1);
     const thumb = await page.locator("section img").getAttribute("src");
     if (!thumb) throw Error();
+    expect(thumb).toMatch(/\/thumb\?v=[0-9a-f]{64}$/);
+    expect(thumb).not.toBe(previous);
+    previous = thumb;
     const image = await page.request.get(thumb, { headers: space });
+    const digest = createHash("sha256")
+      .update(await image.body())
+      .digest("hex");
+    const version = createHash("sha256")
+      .update(`${thumb.split("/")[3]}:${digest}`)
+      .digest("hex");
+    expect(thumb.endsWith(`?v=${version}`)).toBe(true);
     const headers = { ...space, "If-None-Match": image.headers().etag };
     const cached = await page.request.get(thumb, { headers });
     expect(cached.status()).toBe(304);

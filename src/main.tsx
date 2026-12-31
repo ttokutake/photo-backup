@@ -118,14 +118,17 @@ function Viewer({
     </dialog>
   );
 }
-function Thumbnail({ id }: { id: string }) {
+function Thumbnail({
+  id,
+  thumbnailVersion,
+}: Pick<Media, "id" | "thumbnailVersion">) {
   const [error, fail] = useState(false);
   return (
     <img
       alt={error ? "プレビューなし" : ""}
       draggable={false}
       loading="lazy"
-      src={`/api/media/${id}/thumb`}
+      src={`/api/media/${id}/thumb${thumbnailVersion ? `?v=${thumbnailVersion}` : ""}`}
       onError={() => fail(true)}
     />
   );
@@ -374,7 +377,13 @@ function App() {
                     else show({ group: shown, index: shown.indexOf(item) });
                   }}
                 >
-                  {item.preview && <Thumbnail id={item.id} />}
+                  {item.preview && (
+                    <Thumbnail
+                      key={item.thumbnailVersion}
+                      id={item.id}
+                      thumbnailVersion={item.thumbnailVersion}
+                    />
+                  )}
                   <span>
                     {item.kind === "video" ? "▶ " : ""}
                     {item.title}

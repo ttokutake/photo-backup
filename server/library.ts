@@ -2,7 +2,6 @@ import type { Media } from "../shared/media";
 
 export type Entry = Omit<Media, "shared" | "mine" | "preview"> & {
   identity?: string;
-  fixtureHash?: string;
   owner: string;
   recipient?: string;
   bytes: number;
@@ -11,7 +10,16 @@ export type Entry = Omit<Media, "shared" | "mine" | "preview"> & {
 };
 
 export function describeMedia(
-  { id, title, kind, date, recipient, owner, thumbnailBytes }: Entry,
+  {
+    id,
+    title,
+    kind,
+    date,
+    recipient,
+    owner,
+    thumbnailBytes,
+    thumbnailVersion,
+  }: Entry,
   viewer: string,
 ): Media {
   return {
@@ -22,6 +30,7 @@ export function describeMedia(
     shared: !!recipient,
     mine: viewer === owner,
     preview: thumbnailBytes > 0,
+    thumbnailVersion,
   };
 }
 

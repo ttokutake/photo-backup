@@ -156,12 +156,24 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
     headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
   // 確定後は上書きしない。再登録は新しい UUID になる。認可済みの目録を
   // 照合した後、通常の縮小画像だけ端末の保存分を使えるようにする。
-  const version = item.identity ?? (local ? item.fixtureHash : undefined);
-  if (thumb && range === null && version && item.id === match[1]) {
+  const version = item.thumbnailVersion;
+  if (
+    thumb &&
+    url.searchParams.has("v") &&
+    url.searchParams.get("v") !== version
+  )
+    return reply(404);
+  if (
+    thumb &&
+    range === null &&
+    version &&
+    /^[a-f0-9]{64}$/.test(version) &&
+    item.id === match[1]
+  ) {
     const etag =
       'W/"' +
       (await digest([
-        "thumb-v1",
+        "thumb-v2",
         stub.id.toString(),
         slot,
         subject,
