@@ -54,7 +54,6 @@ export function scope(env, audience, time, worker) {
   return hash(
     JSON.stringify([
       env.GITHUB_RUN_ID,
-      env.RESET_HEAD || "",
       env.GITHUB_SHA,
       env.CLOUDFLARE_ACCOUNT_ID,
       target(env),
@@ -349,18 +348,14 @@ function predatesAudit(value) {
 }
 // バインディングで特定できるのは名前空間だけで、ストレージ方式や内容は分からない。
 function localHousehold(version) {
-  if (
-    !["v1", "v2"].includes(version.migration_tag) ||
-    !Array.isArray(version.bindings)
-  )
+  if (version.migration_tag !== "v1" || !Array.isArray(version.bindings))
     return;
   const binding = one(
     version.bindings.filter((b) => b?.type === "durable_object_namespace"),
   );
   if (
     binding?.name === "HOUSEHOLD" &&
-    binding.class_name ===
-      (version.migration_tag === "v1" ? "Household" : "HouseholdV2") &&
+    binding.class_name === "Household" &&
     hex(binding.namespace_id, 32) &&
     ["script_name", "environment", "dispatch_namespace"].every(
       (key) => !Object.hasOwn(binding, key),
@@ -370,36 +365,18 @@ function localHousehold(version) {
 }
 // 所有者は固定する名前空間ごとに一度、変更不能なストレージ方式を Dashboard で確認する。
 // アカウント全体の名前空間一覧の取得や自動登録は行わない。
-function sqlitePin(pin, namespace) {
-  return hash(JSON.stringify(["sqlite-confirmation-v1", pin, namespace]));
-}
-export function resetProof(env, value) {
-  check(
-    env.GITHUB_EVENT_NAME === "push" &&
-      env.TRUSTED_MAIN === env.GITHUB_SHA &&
-      hex(env.GITHUB_SHA, 40) &&
-      hex(env.RESET_HEAD, 40) &&
-      /^\d+$/.test(env.GITHUB_RUN_ID),
-  );
-  return hash(
-    JSON.stringify([
-      "photo-v2",
-      env.GITHUB_RUN_ID,
-      env.GITHUB_SHA,
-      env.RESET_HEAD,
-      env.PHOTO_BACKUP_PIN,
-      env.PHOTO_BACKUP_SQLITE_PIN,
-      target(env),
-      value,
-    ]),
-  );
-}
 function verifySqlite(env, namespace) {
   check(
     hex(namespace, 32) &&
       hex(env.PHOTO_BACKUP_SQLITE_PIN, 64) &&
       env.PHOTO_BACKUP_SQLITE_PIN ===
-        sqlitePin(env.PHOTO_BACKUP_PIN, namespace),
+        hash(
+          JSON.stringify([
+            "sqlite-confirmation-v1",
+            env.PHOTO_BACKUP_PIN,
+            namespace,
+          ]),
+        ),
   );
 }
 export async function activeVersion(get, progress = {}, receipt) {
@@ -414,15 +391,6 @@ export async function activeVersion(get, progress = {}, receipt) {
   // 両方の時刻はサーバーが付与する。再アップロードやロールバックでは
   // 新しいバージョンかデプロイが作られるため、対象外となる。
   const namespace = localHousehold(version);
-  if (version.migration_tag === "v2") {
-    progress.stage = "V2_STORAGE";
-    // 作成方式は固定した移行命令で確認する。API に宣言があれば矛盾も拒否する。
-    if (version.exports != null)
-      check(
-        version.exports.HouseholdV2?.storage === "sqlite" &&
-          !Object.hasOwn(version.exports, "Household"),
-      );
-  }
   const placeholder = failures.includes("ASSETS_BINDING");
   if (placeholder) {
     progress.stage = "PLACEHOLDER";
@@ -435,7 +403,6 @@ export async function activeVersion(get, progress = {}, receipt) {
     // リリースの証跡を発行する前に、固定済みの名前空間と
     // SQLite のメタデータに照らして対象条件を再確認する。
     const legacy =
-      version.migration_tag === "v1" &&
       namespace &&
       version.bindings.length === 4 &&
       version.exports == null &&
@@ -466,11 +433,10 @@ export async function activeVersion(get, progress = {}, receipt) {
     progress.stage = "ASSETS_CONFIG";
     check(!Object.hasOwn(version, "assets"));
   }
-  if (receipt || version.migration_tag === "v2") {
+  if (receipt) {
     progress.stage = "RELEASE_BINDINGS";
     check(
-      (!receipt || version.id === receipt) &&
-        version.migration_tag === "v2" &&
+      version.id === receipt &&
         version.bindings.some(
           (b) =>
             b.name === "ACCESS_ALLOWED_EMAILS_JSON" && b.type === "secret_text",
@@ -479,7 +445,7 @@ export async function activeVersion(get, progress = {}, receipt) {
           (b) =>
             b.name === "HOUSEHOLD" &&
             b.type === "durable_object_namespace" &&
-            b.class_name === "HouseholdV2",
+            b.class_name === "Household",
         ),
     );
   }
@@ -507,17 +473,7 @@ export async function activeVersion(get, progress = {}, receipt) {
   } else check(active?.percentage === 100 && active.version_id === version.id);
   progress.stage = "HOUSEHOLD_NAMESPACE";
   check(namespace);
-  return {
-    id: version.id,
-    namespace,
-    tag: version.migration_tag,
-    app:
-      !placeholder &&
-      version.bindings.some(
-        (b) =>
-          b.name === "ACCESS_ALLOWED_EMAILS_JSON" && b.type === "secret_text",
-      ),
-  };
+  return { id: version.id, namespace };
 }
 // 公開ログにはここで定義した固定文字列だけを出す。通信や解析時のエラーには
 // 非公開情報が含まれ得るため、メッセージも原因も破棄する。
@@ -643,39 +599,22 @@ async function inspect(env, request, trust, progress) {
     ) === trust.googleSelector,
   );
   const active = await activeVersion(get, progress);
-  const identity = [
-    "photo-backup-v1",
-    env.CLOUDFLARE_ACCOUNT_ID,
-    w.host,
-    w.id,
-    app.id,
-    app.aud,
-    link.id,
-    google,
-  ];
+  // 初回の手動レビューで受け渡すのはダイジェストだけ。
   const pin = hash(
     JSON.stringify([
-      ...identity,
-      active.tag === "v1" ? "Household" : "HouseholdV2",
-      active.tag,
-      active.namespace,
+      "photo-backup-v1",
+      env.CLOUDFLARE_ACCOUNT_ID,
+      w.host,
+      w.id,
+      app.id,
+      app.aud,
+      link.id,
+      google,
+      ...(active.namespace ? ["Household", "v1", active.namespace] : []),
     ]),
   );
-  // 同じ実行の事前監査と移行受領記録の両方に一致した場合だけ、読み取り専用ジョブで候補を計算する。
-  if (env.CONFIRM_RESET === "true") {
-    progress.stage = "V2_CONFIRM";
-    check(
-      !initial &&
-        active.tag === "v2" &&
-        env.BEFORE_ACCESS === resetProof(env, identity) &&
-        env.AFTER_VERSION === resetProof(env, active),
-    );
-    progress.stage = "ANONYMOUS_REDIRECT";
-    await login(w.host, request);
-    return { pin, sqlite: sqlitePin(pin, active.namespace) };
-  }
   progress.stage = "PIN";
-  check(initial ? active.tag === "v1" : pin === env.PHOTO_BACKUP_PIN);
+  check(initial || pin === env.PHOTO_BACKUP_PIN);
 
   if (!initial) {
     progress.stage = "SQLITE_PIN";
@@ -692,7 +631,6 @@ async function inspect(env, request, trust, progress) {
   return {
     audience,
     time,
-    ...(env.RESET_HEAD ? { before: resetProof(env, identity) } : {}),
     scope: scope(env, audience, time, { ...w, active }),
   };
 }
@@ -702,11 +640,8 @@ if (import.meta.main) {
     const receipt = await audit(env, fetch, trusted, (code) =>
       console.log(`ACCESS_AUDIT_${code}`),
     );
-    if (receipt.pin) {
-      console.log(`PHOTO_BACKUP_PIN=${receipt.pin}`);
-      if (receipt.sqlite)
-        console.log(`PHOTO_BACKUP_SQLITE_PIN=${receipt.sqlite}`);
-    } else
+    if (receipt.pin) console.log(`PHOTO_BACKUP_PIN=${receipt.pin}`);
+    else
       for (const [key, value] of Object.entries(receipt))
         appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
     if (!receipt.pin)

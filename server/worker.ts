@@ -4,7 +4,7 @@ import { address, allowedEmails, storage, uuid } from "./config";
 import { type Entry, interval } from "./library";
 import { type StorageEnv, s3 } from "./s3";
 
-export { Household as HouseholdV2 } from "./household";
+export { Household } from "./household";
 
 type Env = StorageEnv & {
   HOUSEHOLD: DurableObjectNamespace;

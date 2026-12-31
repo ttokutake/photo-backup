@@ -43,12 +43,4 @@ gh api "$repo/actions/runs/$result/jobs" | jq -e --arg sha "$GITHUB_SHA" '
 # 別の配信元となる Cloudflare Workers and Pages GitHub App を拒否する。
 test "$(gh api "$repo/commits/$GITHUB_SHA/check-runs?app_id=85455&filter=all" --jq .total_count)" = 0
 test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
-# 浅いチェックアウトでもコミットのヘッダーには両親の ID が残る。
-if [[ -n ${PHOTO_BACKUP_RESET_HEAD:-} ]]; then
-  test "$GITHUB_EVENT_NAME" = push
-  [[ "$PHOTO_BACKUP_RESET_HEAD" =~ ^[0-9a-f]{40}$ ]]
-  parents=$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')
-  test "$parents" = "$(printf '%s\n%s' ea8e7ac8ba5937db4d686696d7b6e24c71715572 "$PHOTO_BACKUP_RESET_HEAD")"
-  echo "reset_head=$PHOTO_BACKUP_RESET_HEAD" >> "$GITHUB_OUTPUT"
-fi
 echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
