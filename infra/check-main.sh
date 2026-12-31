@@ -40,7 +40,7 @@ gh api "$repo/actions/runs/$result/jobs" | jq -e --arg sha "$GITHUB_SHA" '
   .total_count == (.jobs | length) and
   ([.jobs[] | select(.head_sha == $sha and .conclusion == "success") | .name] | sort)
     == ["Analyze (actions)", "Analyze (javascript-typescript)"]' >/dev/null
-# Reject a second publisher (Cloudflare Workers and Pages GitHub App).
+# 別の配信元となる Cloudflare Workers and Pages GitHub App を拒否する。
 test "$(gh api "$repo/commits/$GITHUB_SHA/check-runs?app_id=85455&filter=all" --jq .total_count)" = 0
 test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
 echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"

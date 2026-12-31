@@ -1,6 +1,6 @@
 export const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-// Reject the whole configuration on malformed entries. Do not trim or
-// expand aliases.
+// 不正な項目があれば設定全体を拒否する。前後の空白の削除や
+// エイリアスの展開は行わない。
 export function address(value: unknown): string | undefined {
   if (
     typeof value !== "string" ||

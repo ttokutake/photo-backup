@@ -210,7 +210,7 @@ function App() {
     [clear],
   );
   useLayoutEffect(() => {
-    // Remove private content synchronously before the browser snapshots the page.
+    // ブラウザがページのスナップショットを取る前に、非公開の内容を同期的に取り除く。
     const visibility = () =>
       flushSync(() => {
         void load(undefined, true);

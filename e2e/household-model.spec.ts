@@ -51,7 +51,7 @@ test("Quint household trace matches the Worker at the shared capacity boundary",
       },
     });
 
-  // Only manifests are needed to leave exactly two originals and one preview slot.
+  // マニフェストだけで容量を予約し、原本 2 件とプレビュー 1 件の分だけ空けておく。
   const seeded = JSON.parse(readFileSync(".seed/catalog.json", "utf8")).reduce(
     (sum: number, row: { bytes: number; thumbnailBytes: number }) =>
       sum + row.bytes + row.thumbnailBytes,

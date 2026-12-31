@@ -89,7 +89,7 @@ export async function login(host, request) {
     );
   }
 }
-// The token must see exactly one app. Never search through a wider scope.
+// トークンから見えるアプリは必ず 1 件に限定する。広い範囲から対象を探してはならない。
 async function singleApp(get) {
   async function page(number, count) {
     const { result, result_info: info = {} } = await get(
@@ -175,8 +175,8 @@ function week(value) {
       168 * 3600
   );
 }
-// Report all mismatches in one pass. Never use upstream strings as labels,
-// inspect secret values, or substitute the env map for the bindings array.
+// すべての不一致を一度に報告する。取得先の文字列をラベルに使わず、
+// Secret の値を調べたり、bindings 配列を env マップで代用したりしない。
 function bindingFailures(version) {
   const failures = new Set();
   const labels = new Map([
@@ -224,8 +224,8 @@ function bindingFailures(version) {
     failures.add("ENV_FIELD");
   return [...failures].sort();
 }
-// Diagnostics only. Never infer that a namespace is safe to adopt from a
-// matching tag, binding, or even a SQLite export. Do not request its data.
+// 診断専用。タグやバインディング、SQLite のエクスポートが一致しても、
+// 名前空間を安全に採用できると判断しない。中のデータも要求しない。
 function describePlaceholder(version, note) {
   const rows = version.bindings;
   const counts = [
@@ -282,7 +282,7 @@ function describePlaceholder(version, note) {
         ? "DO_CLASS_MATCH"
         : "DO_CLASS_UNKNOWN",
     );
-    // Distinguish absent legacy fields from explicit cross-Worker references.
+    // 旧フィールドの欠落と、別の Worker への明示的な参照を区別する。
     const field = (value) =>
       value === undefined
         ? "ABSENT"
@@ -346,7 +346,7 @@ function predatesAudit(value) {
     Date.parse(value) < Date.parse("2026-12-30T11:41:09Z")
   );
 }
-// A binding identifies a namespace, not its storage backend or contents.
+// バインディングで特定できるのは名前空間だけで、ストレージ方式や内容は分からない。
 function localHousehold(version) {
   if (version.migration_tag !== "v1" || !Array.isArray(version.bindings))
     return;
@@ -363,8 +363,8 @@ function localHousehold(version) {
   )
     return binding.namespace_id;
 }
-// The owner verifies the immutable backend in Dashboard once per pinned
-// namespace. Never request an account-wide namespace list or auto-enroll.
+// 所有者は固定する名前空間ごとに一度、変更不能なストレージ方式を Dashboard で確認する。
+// アカウント全体の名前空間一覧の取得や自動登録は行わない。
 function verifySqlite(env, namespace) {
   check(
     hex(namespace, 32) &&
@@ -387,9 +387,9 @@ export async function activeVersion(get, progress = {}, receipt) {
   check(typeof version.id === "string" && uuid.test(version.id));
   progress.stage = "BINDINGS";
   const failures = bindingFailures(version);
-  // Only the dashboard placeholder observed before audit run 52742513690
-  // may have assets. Both timestamps are server-assigned. A new upload or
-  // a rollback creates a new version or deployment and cannot qualify.
+  // assets を許可するのは監査実行 52742513690 より前に確認した Dashboard の仮 Worker だけ。
+  // 両方の時刻はサーバーが付与する。再アップロードやロールバックでは
+  // 新しいバージョンかデプロイが作られるため、対象外となる。
   const namespace = localHousehold(version);
   const placeholder = failures.includes("ASSETS_BINDING");
   if (placeholder) {
@@ -398,10 +398,10 @@ export async function activeVersion(get, progress = {}, receipt) {
     failures.splice(failures.indexOf("ASSETS_BINDING"), 1);
     if (!predatesAudit(version.created_on))
       failures.push("PLACEHOLDER_VERSION");
-    // Wrangler starts with no old tag for an omitted, null or empty tag.
-    // Never coerce other types or trim an existing migration identifier.
-    // Eligibility is checked again against the pinned namespace and SQLite
-    // metadata before a release receipt can be issued.
+    // タグが省略、null、空文字の場合、Wrangler は旧タグなしで開始する。
+    // 他の型を変換したり、既存の移行識別子の前後の空白を削ったりしない。
+    // リリースの証跡を発行する前に、固定済みの名前空間と
+    // SQLite のメタデータに照らして対象条件を再確認する。
     const legacy =
       namespace &&
       version.bindings.length === 4 &&
@@ -449,8 +449,8 @@ export async function activeVersion(get, progress = {}, receipt) {
         ),
     );
   }
-  // The latest upload may be staged or rolled back. The first deployment
-  // is the one serving traffic. Require a single version at 100%.
+  // 最新のアップロードは配信待ちやロールバック済みの場合がある。実際に通信を受けるのは
+  // 先頭のデプロイなので、単一バージョンが 100% を処理していることを必須とする。
   progress.stage = "ACTIVE_DEPLOYMENT";
   const { result } = await get(
     "workers/scripts/photo-backup/deployments?per_page=1",
@@ -475,8 +475,8 @@ export async function activeVersion(get, progress = {}, receipt) {
   check(namespace);
   return { id: version.id, namespace };
 }
-// Only local literals reach the public log. Discard even the message and
-// cause of transport and parsing errors, which can contain private data.
+// 公開ログにはここで定義した固定文字列だけを出す。通信や解析時のエラーには
+// 非公開情報が含まれ得るため、メッセージも原因も破棄する。
 class AuditFailure extends Error {
   constructor(code) {
     super("Audit rejected");
@@ -581,7 +581,7 @@ async function inspect(env, request, trust, progress) {
       hex(app.aud, 64) &&
       (listed.aud === undefined || listed.aud === app.aud),
   );
-  // Match the shared policy reference and Google IdP even on the first run.
+  // 初回も共有ポリシーの参照先と Google IdP を照合する。
   progress.stage = "POLICY_REFERENCE";
   check(
     hash(
@@ -599,7 +599,7 @@ async function inspect(env, request, trust, progress) {
     ) === trust.googleSelector,
   );
   const active = await activeVersion(get, progress);
-  // Only the digest crosses the initial, manual review boundary.
+  // 初回の手動レビューで受け渡すのはダイジェストだけ。
   const pin = hash(
     JSON.stringify([
       "photo-backup-v1",

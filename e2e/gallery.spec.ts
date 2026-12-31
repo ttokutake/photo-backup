@@ -122,7 +122,7 @@ test("mobile gallery, playback and transfer counts", async ({
   const nonMedia: Promise<number>[] = [];
 
   page.on("response", (response) => {
-    // WebKit also reports internal player resources. Only count our own HTTP traffic.
+    // WebKit はプレーヤー内部の資材も報告するため、自アプリの HTTP 通信だけを数える。
     const url = new URL(response.url());
     if (url.origin !== baseURL || url.protocol !== "http:") {
       console.log(

@@ -44,7 +44,7 @@ export function contentId({
   );
 }
 
-// Reject obvious type mismatches without decoding the whole original.
+// 原本全体をデコードせずに、明らかな形式の不一致を拒否する。
 export function matchesHeader(type: Format, bytes: ArrayBuffer) {
   const head = new Uint8Array(bytes, 0, Math.min(12, bytes.byteLength));
   if (type === "image/jpeg")

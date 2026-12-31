@@ -1,5 +1,5 @@
-// Only the isolated workerd fixture has administrative access. No SQL or
-// reset handler is exposed by the application or by the development server.
+// 管理操作は隔離した workerd のテスト環境に限る。アプリも開発サーバーも
+// SQL 実行や初期化のハンドラーを公開しない。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
@@ -118,7 +118,7 @@ async function exercise(storage, open) {
   ).status;
   const fresh = await (await reserve()).json();
   const restarted = snapshot();
-  // Model a finish request whose body is still being read at reset time.
+  // 初期化時点で本文を読み込み中の確定リクエストを再現する。
   sql.exec(
     "UPDATE media SET pending=? WHERE id=?",
     JSON.stringify({ hashes: [a], tags: ["confirmed"] }),

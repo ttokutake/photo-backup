@@ -1,4 +1,4 @@
-// Independent verifier for the local service binding. Credentials live for one run.
+// ローカルのサービスバインディング用の独立した検証器。認証情報は 1 回の実行中だけ有効。
 import { createHash, createHmac, randomUUID } from "node:crypto";
 export const bindings = {
   B2_KEY_ID: randomUUID(),

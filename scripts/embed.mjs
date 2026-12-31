@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 
-// Static Assets' internal router drops ctx.access. Only embed the PWA shell.
+// Static Assets の内部ルーターは ctx.access を渡さない。PWA のシェルだけを埋め込む。
 const paths = [
   "icon-180.png",
   "icon-192.png",

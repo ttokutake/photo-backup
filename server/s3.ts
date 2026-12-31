@@ -39,7 +39,7 @@ const encode = (s: string) =>
     (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
   );
 
-// The caller supplies a catalog key, never a destination or a browser header set.
+// 呼び出し側は目録のキーを渡す。送信先やブラウザのヘッダー一式は渡さない。
 export async function s3(env: StorageEnv, file: string, op: Operation) {
   const {
     B2_REGION: region,
@@ -146,8 +146,8 @@ export async function present(
   return true;
 }
 
-// ListParts is consulted only after an ambiguous UploadPart response.
-// Never infer a content digest from an opaque ETag or publish a partial page.
+// ListParts を参照するのは UploadPart の応答から成否を判断できないときだけ。
+// 不透明な ETag から内容のダイジェストを推測したり、不完全なページを公開したりしない。
 function field(xml: string, name: string) {
   const pair = xml.split(`<${name}>`);
   if (pair.length !== 2) throw Error("missing or duplicate field");
