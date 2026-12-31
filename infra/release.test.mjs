@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { auditFailureCode, hash, audit as inspect } from "./access.mjs";
-import { manifest, publish as release } from "./release.mjs";
+import { manifest, publish as release, releaseCode } from "./release.mjs";
 
 function setup(ctx) {
   const temp = mkdtempSync(join(tmpdir(), "release-"));
@@ -135,6 +135,7 @@ function setup(ctx) {
     if (opt.headers.Authorization === `Bearer ${env.CLOUDFLARE_API_TOKEN}`)
       assert.ok(
         [
+          "/workers/services/photo-backup",
           "/workers/workers/photo-backup",
           "/workers/workers/photo-backup/versions/latest",
           "/workers/scripts/photo-backup/deployments?per_page=1",
@@ -147,6 +148,10 @@ function setup(ctx) {
       );
     const prefix = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/`;
     const result = new Map([
+      [
+        "workers/services/photo-backup",
+        { default_environment: { script: { migration_tag: "v1" } } },
+      ],
       ["workers/workers/photo-backup", w],
       ["access/apps?page=1&per_page=50", [app]],
       [`access/apps/${app.id}`, app],
@@ -1207,6 +1212,12 @@ test("only an approved v1 app can delete Household once and create a fresh SQLit
     );
     if (change === "none") {
       await task;
+      assert.equal(
+        state.calls.filter((url) =>
+          url.endsWith("/workers/services/photo-backup"),
+        ).length,
+        1,
+      );
       await assert.rejects(audit(env, request), { code: "PIN" });
       const { pin } = await audit(ownerAudit(env), request);
       env.PHOTO_BACKUP_PIN = pin;
@@ -1216,5 +1227,81 @@ test("only an approved v1 app can delete Household once and create a fresh SQLit
       await authorize();
     } else await assert.rejects(task);
     assert.equal(ran, ["none", "same", "legacy"].includes(change));
+  }
+});
+
+test("reset fails before Wrangler on missing, inaccessible or mismatched service tag", async (ctx) => {
+  const secret = crypto.randomUUID();
+  for (const [response, code] of [
+    [new Response(secret, { status: 403 }), "SERVICE_FORBIDDEN"],
+    [new Response(secret, { status: 404 }), "SERVICE_NOT_FOUND"],
+    [Response.json({ success: false, errors: [secret] }), "SERVICE_ENVELOPE"],
+    [Response.json({ success: true, result: {} }), "SERVICE_TAG_MISSING"],
+    ...[null, undefined, "", 1, "v2", "v1 ", secret].map((tag) => [
+      Response.json({
+        success: true,
+        result: { default_environment: { script: { migration_tag: tag } } },
+      }),
+      typeof tag === "string" && tag.length
+        ? "SERVICE_TAG_MISMATCH"
+        : "SERVICE_TAG_MISSING",
+    ]),
+  ]) {
+    const state = setup(ctx);
+    deploy(state, true);
+    state.env.RESET_HEAD = "d".repeat(40);
+    await state.authorize();
+    let ran = false;
+    await assert.rejects(
+      state.publish(
+        state.env,
+        () => {
+          ran = true;
+        },
+        (url, opt) =>
+          url.endsWith("/workers/services/photo-backup")
+            ? response
+            : state.request(url, opt),
+      ),
+      (error) => releaseCode(error) === code,
+    );
+    assert.equal(ran, false);
+  }
+});
+
+test("only fixed diagnostics escape CLI failures and uncertain receipts", async (ctx) => {
+  const secret = crypto.randomUUID();
+  assert.equal(releaseCode(new Error(secret)), "INTERNAL");
+  for (const [result, code] of [
+    [{ status: 1, stderr: `${secret} [code: 10079]` }, "CLI_API_10079"],
+    [{ status: 1, stdout: `${secret} [code: 10057]` }, "CLI_API_10057"],
+    [{ status: 1, stderr: `${secret} [code: 123456789]` }, "CLI_EXIT"],
+    [
+      { error: Object.assign(new Error(secret), { code: "ETIMEDOUT" }) },
+      "CLI_TIMEOUT",
+    ],
+    [{ status: 0, stdout: secret }, "CLI_RECEIPT"],
+    [{ status: 0, stdout: `Current Version ID: ${secret}` }, "CLI_BINDINGS"],
+  ]) {
+    const state = await currentApp(ctx);
+    await state.authorize();
+    let calls = 0;
+    await assert.rejects(
+      state.publish(
+        state.env,
+        () => {
+          calls++;
+          return result;
+        },
+        state.request,
+      ),
+      (error) => releaseCode(error) === code,
+    );
+    assert.equal(calls, 1);
+    assert.ok(
+      !state.calls.some((url) =>
+        url.endsWith("/workers/services/photo-backup"),
+      ),
+    );
   }
 });

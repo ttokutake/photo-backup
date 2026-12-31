@@ -48,7 +48,7 @@ if [[ -n ${PHOTO_BACKUP_RESET_HEAD:-} ]]; then
   test "$GITHUB_EVENT_NAME" = push
   [[ "$PHOTO_BACKUP_RESET_HEAD" =~ ^[0-9a-f]{40}$ ]]
   parents=$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')
-  test "$parents" = "$(printf '%s\n%s' 50d7bf091adaf487fd799c1e4a02b9c39cce975c "$PHOTO_BACKUP_RESET_HEAD")"
+  test "$parents" = "$(printf '%s\n%s' f94d0b2c7dcc29d94f03a48f675484ee3f8f2bbb "$PHOTO_BACKUP_RESET_HEAD")"
   echo "reset_head=$PHOTO_BACKUP_RESET_HEAD" >> "$GITHUB_OUTPUT"
 fi
 echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"

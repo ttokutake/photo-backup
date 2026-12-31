@@ -92,9 +92,13 @@ Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には
 **取り消し不可。** [Delete migration](https://developers.cloudflare.com/durable-objects/reference/durable-object-class-migrations-legacy/) は `photo-backup` の `Household` 名前空間を全インスタンスごと永久削除する。旧目録、重複判定、容量と未完了予約、共有、本人の紐付け（KV）も消える。[deleteAll()](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#deleteall) は呼び出した個別オブジェクトに限られる。B2 のファイル、Access の設定やログインセッション、端末の原本と設定、他アプリは削除しない。
 
 1. 2人とも送信を停止し、未完了のリクエストがないことを確認する。B2 の Browse Files で対象バケットの旧バージョンと非表示ファイル、Unfinished Large Files で未完了分を確認する。残っていると目録だけ消えて原本が孤立する。自動削除や再登録はしない。
-2. 永久削除と再固定の承認後のみ、既存の両 PIN を維持し、Repository variable `PHOTO_BACKUP_RESET_HEAD` に確認した PR の head SHA 全40桁を一時登録する。`publish` で通常マージする。監査と配信は親コミットが順に `50d7bf091adaf487fd799c1e4a02b9c39cce975c` と指定 SHA の場合だけ許可する。別の main では停止して再レビューする。
-3. 固定済みの稼働中の v1 アプリに限り、配信用の一時設定にだけ `deleted_classes: ["Household"]` を追加し、同じ移行で SQLite の `HouseholdV2` を作る。配信後は v2、新しい名前空間 ID、同じ `HOUSEHOLD` バインディングと通常の配信後検査が必須。失敗時は再実行せず稼働版を確認する。旧版へのロールバックでデータは戻らない。
+2. 永久削除と再固定の承認後のみ、既存の両 PIN を維持し、Repository variable `PHOTO_BACKUP_RESET_HEAD` に確認した PR の head SHA 全40桁を一時登録する。`publish` で通常マージする。監査と配信は親コミットが順に `f94d0b2c7dcc29d94f03a48f675484ee3f8f2bbb` と指定 SHA の場合だけ許可する。別の main では停止して再レビューする。
+3. 初期化時のみ配信ジョブが既存の配信用トークンで Wrangler と同じ `GET workers/services/photo-backup` を1回追加し、`default_environment.script.migration_tag` と100%稼働版の `v1` の一致を確認する。固定済みの稼働中の v1 アプリに限り、配信用の一時設定にだけ `deleted_classes: ["Household"]` を追加し、同じ移行で SQLite の `HouseholdV2` を作る。配信後は v2、新しい名前空間 ID、同じ `HOUSEHOLD` バインディングと通常の配信後検査が必須。失敗時は再実行せず稼働版を確認する。旧版へのロールバックでデータは戻らない。
 4. 実行終了後に一時変数を削除し、配信を OFF にする。成功を確認した場合だけ旧 `PHOTO_BACKUP_PIN` と `PHOTO_BACKUP_SQLITE_PIN` を外す。所有者が上記の手動監査で `pin_candidate=true` を実行し、新しい PIN を固定する。`HouseholdV2` の Metrics で SQLite を確認して確認値を再登録し、`pin_candidate=false` の成功後に通常配信設定へ戻す。旧 PIN のままでは監査は通らない。2人ともページを再読み込みしてから利用を再開する。許可済みの各メールに対し最初の認証済み API 利用で本人を再固定する。
+
+初期化が止まった場合、`RELEASE_SERVICE_FORBIDDEN` はサービス情報の読み取り拒否、`RELEASE_SERVICE_TAG_MISSING` はタグの欠落・形式不正、`RELEASE_SERVICE_TAG_MISMATCH` はタグの不一致を示す。これらは Wrangler 起動前の停止で、権限を広げたり旧タグを補ったりしない。照合後に Wrangler が独自に再取得するため、配信中の並行変更を避ける。
+
+`RELEASE_CLI_*`、`RELEASE_CLEANUP`、`RELEASE_POST_*` の場合や実行中断時は反映済みの可能性がある。自動再試行せず、一時変数を外し配信 OFF・両 PIN 保持で手動監査する。旧 PIN 不一致だけで成功と判断しない。必要なら Cloudflare の Audit Logs で対象 Worker の該当時刻を確認する。CLI の出力や応答本文は公開しない。
 
 ## 2. 別途承認後に配信する
 

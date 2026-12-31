@@ -40,7 +40,7 @@ for failure in js=skipped RUNNER_DEBUG=1 run_sha=other main=other builds=1 resul
 done
 GITHUB_EVENT_NAME=workflow_dispatch GITHUB_WORKFLOW_REF="$GITHUB_REPOSITORY/.github/workflows/access-audit.yml@$GITHUB_REF" bash infra/check-main.sh
 GITHUB_EVENT_NAME=schedule GITHUB_WORKFLOW_REF="$GITHUB_REPOSITORY/.github/workflows/access-audit.yml@$GITHUB_REF" bash infra/check-main.sh
-export base=50d7bf091adaf487fd799c1e4a02b9c39cce975c head=$(printf 'b%.0s' {1..40})
+export base=f94d0b2c7dcc29d94f03a48f675484ee3f8f2bbb head=$(printf 'b%.0s' {1..40})
 export PHOTO_BACKUP_RESET_HEAD="$head"
 : > "$GITHUB_OUTPUT"
 bash infra/check-main.sh
