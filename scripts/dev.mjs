@@ -73,7 +73,7 @@ async function object(request) {
 }
 // 本人情報と合成目録を供給するのはループバックのテスト環境だけ。
 const entry = `import worker from "./worker.js"
-export {Household} from "./worker.js"
+export {HouseholdV2} from "./worker.js"
 export default {async fetch(req,env){
  if(new URL(req.url).hostname!=="127.0.0.1")return new Response(null,{status:403})
  const user=${test ? 'req.headers.get("x-scenario") || "a"' : JSON.stringify(process.env.PHOTO_MEMBER === "b" ? "b" : "a")}
@@ -116,7 +116,7 @@ const runtime = new Miniflare({
             },
           },
         },
-        exports: { Household: { type: "durable-object", storage: "sqlite" } },
+        exports: { HouseholdV2: { type: "durable-object", storage: "sqlite" } },
         env: {
           ...Object.fromEntries(
             Object.entries(bindings).map(([k, value]) => [
@@ -127,7 +127,7 @@ const runtime = new Miniflare({
           HOUSEHOLD: {
             type: "durable-object",
             worker: config.name,
-            exportName: "Household",
+            exportName: "HouseholdV2",
           },
           SEED: { type: "text", value: JSON.stringify(catalog) },
           SHELL_LOG: {

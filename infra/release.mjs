@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -9,13 +10,14 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";
-import { allowedEmails } from "../server/config.ts";
+import { allowedEmails, uuid } from "../server/config.ts";
 import {
   activeVersion,
   check,
   hash,
   login,
   reader,
+  resetProof,
   scope,
   target,
   token,
@@ -33,9 +35,12 @@ function config(dir) {
         workers_dev: false,
         preview_urls: false,
         durable_objects: {
-          bindings: [{ name: "HOUSEHOLD", class_name: "Household" }],
+          bindings: [{ name: "HOUSEHOLD", class_name: "HouseholdV2" }],
         },
-        migrations: [{ tag: "v1", new_sqlite_classes: ["Household"] }],
+        migrations: [
+          { tag: "v1", new_sqlite_classes: ["Household"] },
+          { tag: "v2", new_sqlite_classes: ["HouseholdV2"] },
+        ],
       }),
   );
   return c;
@@ -108,7 +113,7 @@ export async function publish(
 ) {
   const progress = { stage: "INPUT", api: "" };
   try {
-    await deploy(env, execute, request, trust, progress);
+    return await deploy(env, execute, request, trust, progress);
   } catch {
     throw new ReleaseFailure(progress.stage + progress.api);
   }
@@ -145,12 +150,149 @@ async function deploy(env, execute, request, trust, progress) {
   check(
     scope(env, env.AUDIENCE, env.TIME, { ...worker, active }) === env.SCOPE,
   );
+  progress.stage = "RESET_AUTH";
+  const reset = active.tag === "v1";
+  check(
+    active.app &&
+      (reset ? /^[a-f0-9]{40}$/.test(env.RESET_HEAD) : !env.RESET_HEAD),
+  );
+  if (reset) {
+    check(/^[a-f0-9]{64}$/.test(env.BEFORE_ACCESS));
+    progress.stage = "SERVICE";
+    const { result } = await get("workers/services/photo-backup");
+    const script = result?.default_environment?.script;
+    progress.stage = "SERVICE_TAG";
+    check(script?.migration_tag === "v1");
+    if (script.deployment_id != null)
+      check(
+        script.deployment_id === active.id.replaceAll("-", "") ||
+          script.deployment_id === active.id,
+      );
+  }
   progress.stage = "PRE_LOGIN";
   await login(worker.host, request);
   progress.stage = "AGE";
   const age = Date.now() - Number(env.TIME);
   check(age >= 0 && age < 300000);
   progress.stage = "PREPARE";
+  if (!reset) {
+    const receipt = regularDeploy(
+      env,
+      execute,
+      progress,
+      dir,
+      t,
+      emails,
+      active,
+    );
+    await confirm(receipt);
+    return;
+  }
+  async function confirm(receipt) {
+    progress.stage = "POST_WORKER";
+    check(equal(await workerMetadata(get, t, trust), worker));
+    progress.stage = "POST_ACTIVE";
+    const deployed = await activeVersion(get, {}, receipt);
+    progress.stage = "POST_NAMESPACE";
+    check(
+      deployed.tag === "v2" &&
+        (deployed.namespace !== active.namespace) === reset,
+    );
+    progress.stage = "POST_LOGIN";
+    await login(worker.host, request);
+    return deployed;
+  }
+  // 通常配信の CLI はタグの再取得と通信の再試行を行う。移行だけは旧タグを固定して一度だけ送る。
+  const form = new FormData();
+  form.set(
+    "metadata",
+    JSON.stringify({
+      main_module: "worker.js",
+      compatibility_date: config(dir).compatibility_date,
+      compatibility_flags: [],
+      annotations: { "workers/message": `main ${env.GITHUB_SHA}` },
+      migrations: {
+        old_tag: "v1",
+        new_tag: "v2",
+        steps: [
+          {
+            new_sqlite_classes: ["HouseholdV2"],
+            deleted_classes: ["Household"],
+          },
+        ],
+      },
+      bindings: [
+        ...[
+          "B2_KEY_ID",
+          "B2_APPLICATION_KEY",
+          "ACCESS_ALLOWED_EMAILS_JSON",
+        ].map((name) => ({ name, type: "inherit" })),
+        ...Object.entries({
+          B2_BUCKET: t.B2_BUCKET,
+          B2_REGION: t.B2_REGION,
+          SHARE_EPOCH: t.SHARE_EPOCH,
+          AUD: `sha256:${env.AUDIENCE}`,
+        }).map(([name, text]) => ({ name, type: "plain_text", text })),
+        {
+          type: "durable_object_namespace",
+          name: "HOUSEHOLD",
+          class_name: "HouseholdV2",
+        },
+      ],
+    }),
+  );
+  form.set(
+    "worker.js",
+    new Blob([readFileSync(join(dir, "bundle/worker.js"))], {
+      type: "application/javascript+module",
+    }),
+    "worker.js",
+  );
+  progress.stage = "RESET_PUT";
+  try {
+    const response = await request(
+      `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/scripts/photo-backup?excludeScript=true&bindings_inherit=strict`,
+      {
+        method: "PUT",
+        redirect: "manual",
+        credentials: "omit",
+        signal: AbortSignal.timeout(90000),
+        headers: { Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}` },
+        body: form,
+      },
+    );
+    if (statuses.includes(response.status))
+      progress.stage += `_HTTP_${response.status}`;
+    check(response.status === 200 && !response.redirected);
+    progress.stage = "RESET_RECEIPT";
+    const body = await response.json();
+    const raw = body.result?.deployment_id;
+    check(
+      body.success === true &&
+        typeof raw === "string" &&
+        (/^[0-9a-f]{32}$/.test(raw) || uuid.test(raw)),
+    );
+    const receipt = uuid.test(raw)
+      ? raw
+      : raw.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
+    check(receipt !== active.id);
+    return resetProof(env, await confirm(receipt));
+  } catch (error) {
+    // 応答喪失時も再送しない。読取結果は固定分類だけを残し、候補は発行しない。
+    const failure = progress.stage + progress.api;
+    let status = "UNKNOWN";
+    try {
+      const live = await activeVersion(get);
+      if (equal(live, active)) status = "OLD_ACTIVE";
+      else if (live.tag === "v2" && live.namespace !== active.namespace)
+        status = "V2_OBSERVED";
+    } catch {}
+    progress.stage = `${failure}_${status}`;
+    progress.api = "";
+    throw error;
+  }
+}
+function regularDeploy(env, execute, progress, dir, t, emails, active) {
   const home = mkdtempSync(join(env.RUNNER_TEMP, "private-"));
   let receipt;
   try {
@@ -231,27 +373,21 @@ async function deploy(env, execute, request, trust, progress) {
     check(ids.length === 1 && receipt && receipt !== active.id);
     progress.stage = "CLI_BINDINGS";
     check(
-      /^env\.HOUSEHOLD \(Household\)\s+Durable Object/m.test(result.stdout) &&
+      /^env\.HOUSEHOLD \(HouseholdV2\)\s+Durable Object/m.test(result.stdout) &&
         !/^env\.ASSETS\b/m.test(result.stdout),
     );
     progress.stage = "CLEANUP";
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-  progress.stage = "POST_WORKER";
-  check(equal(await workerMetadata(get, t, trust), worker));
-  progress.stage = "POST_ACTIVE";
-  const deployed = await activeVersion(get, {}, receipt);
-  progress.stage = "POST_NAMESPACE";
-  check(deployed.namespace === active.namespace);
-  progress.stage = "POST_LOGIN";
-  await login(worker.host, request);
+  return receipt;
 }
 if (import.meta.main) {
   if (process.argv[2] === "manifest") console.log(manifest("."));
   else if (process.argv[2] === "publish") {
     try {
-      await publish(process.env);
+      const after = await publish(process.env);
+      if (after) appendFileSync(process.env.GITHUB_OUTPUT, `after=${after}\n`);
       console.log("Version receipt, bindings and anonymous login confirmed");
     } catch (error) {
       console.error(`RELEASE_${releaseCode(error)}`);
