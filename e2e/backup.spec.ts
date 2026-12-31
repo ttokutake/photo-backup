@@ -252,6 +252,7 @@ test("restoring old grants requires a fresh owner decision", async ({
 });
 
 test("pagination and same-name originals preserve every authorized entry", async ({
+  page,
   request,
   baseURL,
 }) => {
@@ -261,13 +262,19 @@ test("pagination and same-name originals preserve every authorized entry", async
     Origin: String(baseURL),
   };
   const sample = readFileSync("tests/fixtures/dawn-thumb.jpg");
-  for (let i = 0; i < 46; i++) {
+  for (let i = 0; i < 51; i++) {
     const bytes = Buffer.concat([sample, Buffer.from([i])]);
     const { id } = await (
       await request.post("/api/uploads", {
         headers,
         data: {
           title: "same.jpg",
+          captured:
+            i === 50
+              ? "2020-11-01"
+              : i === 49
+                ? "2021-01-01"
+                : "2020-12-31T23:59:59-09:00",
           type: "image/jpeg",
           bytes: bytes.length,
           hashes: [digest(bytes)],
@@ -292,14 +299,57 @@ test("pagination and same-name originals preserve every authorized entry", async
     params: { before: cursor },
   });
   const all = [...(await first.json()), ...(await second.json())];
-  expect(all).toHaveLength(49);
-  expect(new Set(all.map((i) => i.id)).size).toBe(49);
-  expect(all.filter((i) => i.title === "same.jpg")).toHaveLength(46);
+  expect(all).toHaveLength(54);
+  expect(new Set(all.map((i) => i.id)).size).toBe(54);
+  expect(all.filter((i) => i.title === "same.jpg")).toHaveLength(51);
   expect(second.headers()["x-next"]).toBeUndefined();
+  expect(all[0].captured).toBe("2021-01-01");
+  expect(all[50].captured).toBe("2020-11-01");
+  expect(
+    all.slice(-3).every((row) => row.captured === undefined && row.date),
+  ).toBe(true);
+  const query = async (period: string, user = "a", before?: string) =>
+    request.get("/api/media", {
+      headers: { ...headers, "x-scenario": user },
+      params: before ? { period, before } : { period },
+    });
+  expect((await query("2020-13")).status()).toBe(400);
+  expect((await query("2021", "a", cursor)).status()).toBe(400);
+  expect(await (await query("2020", "b")).json()).toEqual([]);
+  expect(await (await query("unknown")).json()).toHaveLength(3);
+  const month = await query("2020-12");
+  const next = await query("2020-12", "a", month.headers()["x-next"]);
+  expect([...(await month.json()), ...(await next.json())]).toEqual(
+    all.slice(1, 50),
+  );
   const other = await request.get("/api/media", {
     headers: { ...headers, "x-scenario": "b" },
   });
   expect(await other.json()).toHaveLength(3);
+  await page.setExtraHTTPHeaders({ "x-test-space": headers["x-test-space"] });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto("/");
+  const calendar = page.locator("#calendar");
+  await calendar.locator("summary").click();
+  await calendar.locator("input").fill("2020");
+  await calendar.getByText("表示", { exact: true }).click();
+  await expect(calendar.locator("summary")).toHaveText("2020年");
+  await expect(page.locator("section button")).toHaveCount(48);
+  await page.locator("#more").click();
+  await expect(page.locator("section button")).toHaveCount(50);
+  await calendar.locator("summary").click();
+  await calendar.locator("select").selectOption("11");
+  await calendar.getByText("表示", { exact: true }).click();
+  await expect(page.locator("section button")).toHaveCount(1);
+  await expect(page.locator("section h2")).toHaveText("2020年11月1日");
+  await calendar.locator("summary").click();
+  await calendar.getByRole("button", { name: "撮影日不明" }).click();
+  await expect(page.locator("section h2")).toHaveText("撮影日不明");
+  await expect(page.locator("section button")).toHaveCount(3);
+  await page.locator("[data-id=dawn]").click();
+  await page.getByRole("button", { name: "詳細" }).click();
+  await expect(page.locator("#metadata")).toContainText("保存日 2026-05-06");
+  await expect(page.locator("#metadata")).toContainText("撮影日不明");
 });
 
 test("signed retries, ambiguous completion and abort preserve private originals", async ({

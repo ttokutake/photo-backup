@@ -13,6 +13,7 @@ export const formats = {
 export type Format = keyof typeof formats;
 export type Manifest = {
   title: string;
+  captured?: string;
   type: Format;
   bytes: number;
   hashes: string[];

@@ -6,6 +6,7 @@ import {
   maxThumb,
   type Receipt,
 } from "../shared/backup";
+import { capture } from "./capture";
 
 async function thumbnail(file: File, type: Format): Promise<Blob> {
   const canvas = document.createElement("canvas");
@@ -75,6 +76,7 @@ export function format(file: File): Format | undefined {
 export type Candidate = {
   key: number;
   file: File;
+  sidecar?: File;
   type: Format;
   checked: boolean;
   status?: string;
@@ -122,6 +124,7 @@ async function upload(
   file: File,
   type: Format,
   hashes: string[],
+  captured: string | undefined,
   send: (path: string, body: BodyInit, method?: string) => Promise<Receipt>,
   signal: AbortSignal,
   describe: (text: string) => void,
@@ -129,6 +132,7 @@ async function upload(
 ) {
   const manifest = JSON.stringify({
     title: file.name,
+    captured,
     type,
     bytes: file.size,
     hashes,
@@ -309,10 +313,13 @@ export async function runBackup(
         if (lastPercent !== percent) describe(`内容を確認中 ${percent}%`);
         lastPercent = percent;
       });
+      const captured = await capture(file, type, c.sidecar);
+      signal.throwIfAborted();
       const duplicate = await upload(
         file,
         type,
         c.hashes,
+        captured,
         send,
         signal,
         describe,

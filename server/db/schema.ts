@@ -1,3 +1,6 @@
+// 既存の保存日は撮影日不明の中でのみ並び順に使う。
+export const calendarKey =
+  "coalesce('1'||substr(json_extract(data,'$.captured'),1,19),'0'||json_extract(data,'$.date'))";
 export function initialize(storage: DurableObjectStorage) {
   const { sql, kv } = storage;
   storage.transactionSync(() => {
@@ -44,6 +47,9 @@ function schema(sql: SqlStorage) {
 
   sql.exec(
     "CREATE INDEX IF NOT EXISTS by_date ON media(ready,json_extract(data,'$.date') DESC,id DESC)",
+  );
+  sql.exec(
+    `CREATE INDEX IF NOT EXISTS by_capture ON media(ready,${calendarKey} DESC,id DESC)`,
   );
   sql.exec(
     "CREATE TABLE IF NOT EXISTS usage(id INTEGER PRIMARY KEY,used INTEGER NOT NULL)",

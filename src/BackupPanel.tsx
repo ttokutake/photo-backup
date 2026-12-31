@@ -8,6 +8,7 @@ import {
   runBackup,
   size,
 } from "./backup";
+import { sidecars } from "./capture";
 import { Icon } from "./Icon";
 
 const pageSize = 50;
@@ -315,6 +316,8 @@ export class Backup extends Component<Props, State> {
       this.addition.current?.showModal();
     this.scan = files;
     const total = files.length;
+    const companion =
+      source === this.directory.current ? sidecars(files) : undefined;
     let last = 0;
     const additions: Candidate[] = [];
     for (let i = 0; i < total; i++) {
@@ -337,6 +340,7 @@ export class Backup extends Component<Props, State> {
       const type = format(file);
       if (type && file.size && file.size <= maxFile)
         additions.push({
+          sidecar: companion?.(file),
           key: this.state.candidates.length + i + this.state.skipped,
           file,
           type,

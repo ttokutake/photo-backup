@@ -8,7 +8,7 @@ import {
   type Receipt,
 } from "../shared/backup";
 import { contentId, fits, matchesHeader, valid } from "./backup";
-import { bind, initialize } from "./db/schema";
+import { bind, calendarKey, initialize } from "./db/schema";
 import { describeMedia, type Entry } from "./library";
 
 import { checkParts, present, type StorageEnv, s3 } from "./s3";
@@ -115,17 +115,31 @@ export class Household extends DurableObject<Bindings> {
     const grant = epoch ? `${epoch}:${owner}` : null;
     if (req.method === "GET") {
       if (path === "/api/media") {
-        const cursor = url.searchParams.get("before") ?? "9999-12-31:z";
-        if (!/^\d{4}-\d{2}-\d{2}:[a-z0-9-]{1,40}$/.test(cursor))
+        const period = url.searchParams.get("period") ?? "";
+        if (
+          period &&
+          !/^(?:unknown|[0-9]{4}(?:-(?:0[1-9]|1[0-2]))?)$/.test(period)
+        )
           return empty(400);
-        const [date, id] = cursor.split(":");
+        const prefix = period === "unknown" ? "0" : period ? `1${period}` : "";
+        const cursor = url.searchParams.get("before");
+        const [key, id] = cursor?.split("|") ?? [`${prefix}~`, ""];
+        if (
+          cursor !== null &&
+          (!/^[01][0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2})?\|[a-z0-9-]{1,40}$/.test(
+            cursor,
+          ) ||
+            !key.startsWith(prefix))
+        )
+          return empty(400);
         const rows = this.sql
-          .exec<Row>(
-            `SELECT data,recipient FROM media WHERE ready=1 AND (owner=? OR recipient=?)
-           AND (json_extract(data,'$.date'),id)<(?,?) ORDER BY json_extract(data,'$.date') DESC,id DESC LIMIT 49`,
+          .exec<Row & { sortKey: string }>(
+            `SELECT data,recipient,${calendarKey} AS sortKey FROM media WHERE ready=1 AND (owner=? OR recipient=?)
+            AND ${calendarKey}>=? AND (${calendarKey},id)<(?,?) ORDER BY ${calendarKey} DESC,id DESC LIMIT 49`,
             owner,
             grant,
-            date,
+            prefix,
+            key,
             id,
           )
           .toArray();
@@ -138,7 +152,7 @@ export class Household extends DurableObject<Bindings> {
         const headers = new Headers();
         const last = page.at(-1);
         if (rows.length > 48 && last)
-          headers.set("X-Next", `${last.date}:${last.id}`);
+          headers.set("X-Next", `${rows[47].sortKey}|${last.id}`);
         return Response.json(page, { headers });
       }
       const id = path.split("/")[3];
@@ -187,6 +201,7 @@ export class Household extends DurableObject<Bindings> {
         owner,
         identity: `${id}-${digest}`,
         title: input.title,
+        captured: input.captured,
         bytes: input.bytes,
         type: input.type,
         kind: input.type.startsWith("image/") ? "photo" : "video",
