@@ -90,8 +90,19 @@ async function exercise(storage, open) {
     },
     "uploads",
   );
+  // 撮影日を持たない既存の確定行と予約行に、初回起動で索引だけを追加する。
+  sql.exec("DROP INDEX by_capture");
+  const original = JSON.stringify(
+    sql.exec("SELECT * FROM media ORDER BY id").toArray(),
+  );
   kv.put("identity:a", a);
   open();
+  open();
+  const retained =
+    original ===
+      JSON.stringify(sql.exec("SELECT * FROM media ORDER BY id").toArray()) &&
+    (await (await call("a", a, {}, "media?period=unknown")).json()).length ===
+      1;
   const before = snapshot();
   const typo = rejects(() =>
     sql.exec("INSERT INTO catalog_reset VALUES('RESET')"),
@@ -136,6 +147,7 @@ async function exercise(storage, open) {
   open();
   const noResurrection = JSON.stringify(snapshot()) === JSON.stringify(after);
   return {
+    retained,
     conflict,
     busy,
     staleFinish,
@@ -217,6 +229,7 @@ try {
     used: 131092,
   };
   assert.deepEqual(actual, {
+    retained: true,
     conflict: true,
     busy: 409,
     staleFinish: 409,

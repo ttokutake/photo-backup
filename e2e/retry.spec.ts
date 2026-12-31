@@ -59,7 +59,7 @@ test("lost part and finish replies are reconciled without resending any bytes", 
   await page.locator("#begin").click();
   await advanceRetry(page, 1, 5);
   await advanceRetry(page, 2, 15);
-  await expect(page.locator("#stage")).toContainText("100%", {
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%", {
     timeout: 25000,
   });
   const { id } = await (await finish).json();
@@ -230,7 +230,7 @@ test("an uncommitted upload retries only after a matching receipt", async ({
   });
   await page.locator("#begin").click();
   await advanceRetry(page, 1, 5);
-  await expect(page.locator("#stage")).toContainText("100%", {
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%", {
     timeout: 10000,
   });
   expect(writes).toEqual(["uploads", "0", "uploads", "0", "finish"]);

@@ -7,6 +7,7 @@ import {
   maxFile,
   maxThumb,
 } from "../shared/backup";
+import { validCapture } from "../shared/capture";
 export const capacity = 100_000_000_000;
 export function fits(used: number, bytes: number) {
   return (
@@ -29,6 +30,7 @@ export function valid(value: Manifest) {
     !/[\\/]/.test(value.title) &&
     typeof value.type === "string" &&
     Object.hasOwn(formats, value.type) &&
+    (value.captured === undefined || validCapture(value.captured)) &&
     fits(0, value.bytes) &&
     Array.isArray(value.hashes) &&
     value.hashes.length === Math.ceil(value.bytes / block) &&

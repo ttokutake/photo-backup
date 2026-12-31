@@ -65,7 +65,7 @@ test("Wi-Fi only fails closed without type support and normal mode still works",
   await page.locator("#settings form button").click();
   await page.locator("#pick").click();
   await page.locator("#begin").click();
-  await expect(page.locator("#stage")).toContainText("100%");
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%");
   expect(writes).toBe(3);
   await expect(page.locator("#wifi")).not.toBeChecked();
 });
@@ -111,7 +111,7 @@ test("connection loss aborts an in-flight part and requires explicit resume", as
   await expect(button).toBeEnabled();
   expect(parts).toEqual(["0", "1"]);
   await button.click();
-  await expect(page.locator("#stage")).toContainText("100%", {
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%", {
     timeout: 12000,
   });
   await expect(page.locator("#volume")).toHaveText(
@@ -261,7 +261,7 @@ test("closing the page then reselecting sends only the unfinished suffix", async
     requests.push(path);
   });
   await choose(next);
-  await expect(next.locator("#stage")).toContainText("100%", {
+  await expect(next.locator("#stage")).toHaveText("処理完了 100%", {
     timeout: 12000,
   });
   await expect(next.locator("#results")).toContainText("新規 1 ・ 保存済み 1");

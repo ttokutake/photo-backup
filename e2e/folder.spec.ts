@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
@@ -179,4 +179,59 @@ test("returning from a picker keeps exclusions only for the same authenticated m
     );
     if (user === "a") await expect(page.locator("#begin")).toBeDisabled();
   }
+});
+
+test("Takeout companion supplies only the capture time and never changes original bytes", async ({
+  page,
+  request,
+}, info) => {
+  const folder = info.outputPath("Takeout");
+  mkdirSync(folder);
+  const file = "tests/fixtures/night.jpg";
+  const name = "photo.jpg";
+  copyFileSync(file, join(folder, name));
+  writeFileSync(
+    join(folder, `${name}.supplemental-metadata.json`),
+    JSON.stringify({
+      title: name,
+      geoData: { latitude: 12.34 },
+      description: "private",
+      photoTakenTime: { timestamp: "1704067200" },
+    }),
+  );
+  const headers = { "x-test-space": `trial-${randomUUID()}` };
+  await page.setExtraHTTPHeaders(headers);
+  const posts: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST") posts.push(r.postData() ?? "");
+  });
+  await page.goto("/");
+  await page.locator("#pick").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.locator("#folder").click();
+  await (await chooser).setFiles(folder);
+  await expect(page.locator("#total")).toContainText("1件");
+  expect(posts).toEqual([]);
+  await page.locator("#begin").click();
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%");
+  expect(posts).toHaveLength(1);
+  const data = JSON.parse(posts[0]);
+  expect(Object.keys(data).sort()).toEqual([
+    "bytes",
+    "captured",
+    "hashes",
+    "title",
+    "type",
+  ]);
+  expect(data.captured).toBe("2024-01-01T00:00:00Z");
+  await page.getByText("一覧へ").click();
+  await expect(page.locator("section h2")).toHaveText("2024年1月1日");
+  const id = await page.locator("section button").getAttribute("data-id");
+  const saved = await request.get(`/api/media/${id}/download`, { headers });
+  expect((await saved.body()).equals(readFileSync(file))).toBe(true);
+  await page.locator("#files").setInputFiles(file);
+  await page.locator("#begin").click();
+  await expect(page.locator("#results")).toContainText("保存済み 1");
+  await page.reload();
+  await expect(page.locator("section h2")).toHaveText("2024年1月1日");
 });

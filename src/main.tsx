@@ -152,7 +152,12 @@ function Viewer({
           <div id="metadata">
             <h2 id="title">{item.title}</h2>
             <p>
-              保存日 {item.date} ・ {item.kind === "video" ? "動画" : "写真"} ・{" "}
+              {item.captured
+                ? `撮影 ${item.captured.replace("T", " ").replace(/Z$/, " UTC")}`
+                : "撮影日不明"}
+              <br />
+              保存日 {item.date}（UTC） ・{" "}
+              {item.kind === "video" ? "動画" : "写真"} ・{" "}
               {item.mine
                 ? item.shared
                   ? "共有中"
@@ -234,7 +239,75 @@ type Page = {
   cursor: string;
 };
 const filters = ["すべて", "写真", "動画", "共有中"];
+function Period({
+  value,
+  change,
+}: {
+  value: string;
+  change: (period: string) => void;
+}) {
+  const currentYear = new Date().getFullYear();
+  const [year, month] = value.split("-");
+  return (
+    <details id="calendar">
+      <summary>
+        {value === "unknown"
+          ? "撮影日不明"
+          : value
+            ? `${year}年${month ? `${Number(month)}月` : ""}`
+            : "撮影年月"}
+      </summary>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          const data = new FormData(event.currentTarget);
+          const m = data.get("month");
+          change(
+            String(data.get("year")).padStart(4, "0") + (m ? `-${m}` : ""),
+          );
+          event.currentTarget.closest("details")?.removeAttribute("open");
+        }}
+      >
+        <label>
+          年
+          <input
+            type="number"
+            inputMode="numeric"
+            min="1"
+            max="9999"
+            required
+            name="year"
+            defaultValue={Number(year) || currentYear}
+          />
+        </label>
+        <label>
+          月
+          <select name="month" defaultValue={month ?? ""}>
+            <option value="">年全体</option>
+            {Array.from({ length: 12 }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={String(n).padStart(2, "0")}>
+                {n}月
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit">表示</button>
+      </form>
+      <button type="button" disabled={!value} onClick={() => change("")}>
+        全期間
+      </button>
+      <button
+        type="button"
+        disabled={value === "unknown"}
+        onClick={() => change("unknown")}
+      >
+        撮影日不明
+      </button>
+    </details>
+  );
+}
 function App() {
+  const [period, setPeriod] = useState("");
   const [page, setPage] = useState<Page>();
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -277,12 +350,13 @@ function App() {
       pending.current = controller;
       const { signal } = controller;
       try {
-        const result = await fetch(
-          previous
-            ? `/api/media?before=${encodeURIComponent(previous.cursor)}`
-            : "/api/media",
-          { signal, redirect: "error" },
-        );
+        const url = new URL("/api/media", location.origin);
+        if (period) url.searchParams.set("period", period);
+        if (previous) url.searchParams.set("before", previous.cursor);
+        const result = await fetch(url.pathname + url.search, {
+          signal,
+          redirect: "error",
+        });
         if (!result.ok) throw Error();
         const data: Media[] = await result.json();
         if (signal.aborted) return;
@@ -320,7 +394,7 @@ function App() {
         setError(true);
       }
     },
-    [clear],
+    [clear, period],
   );
   useLayoutEffect(() => {
     // ブラウザがページのスナップショットを取る前に、非公開の内容を同期的に取り除く。
@@ -331,7 +405,7 @@ function App() {
     const hide = () => flushSync(() => clear());
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("pagehide", hide);
-    void load();
+    void load(undefined, true);
     return () => {
       pending.current?.abort();
       document.removeEventListener("visibilitychange", visibility);
@@ -397,7 +471,10 @@ function App() {
           </button>
         ))}
       </nav>
-      {page && !items.length && (
+      {page && !chosen && (
+        <Period key={period} value={period} change={setPeriod} />
+      )}
+      {page && !period && !items.length && (
         <div className="empty">
           <Icon name="photo" />
           <h2>最初の写真を追加</h2>
@@ -410,7 +487,7 @@ function App() {
             ? "読み込み中…"
             : shown.length
               ? ""
-              : items.length
+              : items.length || period
                 ? "この条件に合う項目はありません"
                 : "右上の「追加」から写真や動画をバックアップしましょう。"}
       </p>
@@ -428,89 +505,95 @@ function App() {
         </div>
       )}
       <div id="gallery">
-        {Object.entries(Object.groupBy(items, (item) => item.date)).map(
-          ([date, group]) => (
-            <section
-              key={date}
-              data-date={date}
-              hidden={!group?.some((item) => visible.has(item.id))}
-            >
-              <h2>
-                {new Date(`${date}T00:00:00`).toLocaleDateString("ja-JP", {
-                  dateStyle: "long",
-                })}
-              </h2>
-              {group?.map((item) => (
-                <button
-                  type="button"
-                  key={item.id}
-                  data-id={item.id}
-                  aria-label={`${item.title}、${item.kind === "video" ? "動画" : "写真"}${item.shared ? "、共有中" : ""}`}
-                  hidden={!visible.has(item.id)}
-                  aria-pressed={chosen?.has(item.id)}
-                  title="長押しまたは Shift + Enter で選択"
-                  aria-keyshortcuts="Shift+Enter"
-                  onContextMenu={(e) => e.preventDefault()}
-                  onPointerDown={(e) => {
-                    const p = press.current;
-                    clearTimeout(p.timer);
-                    p.ignore = !e.isPrimary || e.button !== 0;
-                    if (p.ignore) return;
-                    p.x = e.clientX;
-                    p.y = e.clientY;
-                    e.currentTarget.setPointerCapture(e.pointerId);
-                    p.timer = window.setTimeout(() => {
-                      p.ignore = true;
-                      toggle(item);
-                    }, 500);
-                  }}
-                  onPointerMove={(e) => {
-                    const p = press.current;
-                    if (
-                      e.currentTarget.hasPointerCapture(e.pointerId) &&
-                      Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10
-                    ) {
-                      clearTimeout(p.timer);
-                      p.ignore = true;
-                    }
-                  }}
-                  onPointerCancel={() => {
-                    clearTimeout(press.current.timer);
-                    press.current.ignore = true;
-                  }}
-                  onPointerUp={() => clearTimeout(press.current.timer)}
-                  onClick={(e) => {
-                    // 長押しやスワイプ直後の合成クリックでは閲覧も選択も行わない。
-                    if (e.detail && press.current.ignore) return;
-                    if (chosen || e.shiftKey) toggle(item);
-                    else show({ group: shown, index: shown.indexOf(item) });
-                  }}
-                >
-                  {item.preview && (
-                    <Thumbnail
-                      key={item.thumbnailVersion}
-                      id={item.id}
-                      thumbnailVersion={item.thumbnailVersion}
-                    />
-                  )}
-                  {!item.preview && (
-                    <Icon name={item.kind === "video" ? "video" : "photo"} />
-                  )}
-                  {item.shared && (
-                    <small className="shared">
-                      <Icon name="people" />
-                    </small>
-                  )}
-                  {item.kind === "video" && (
-                    <small className="video">
-                      <Icon name="video" />
-                    </small>
-                  )}
-                </button>
-              ))}
-            </section>
+        {Object.entries(
+          Object.groupBy(
+            items,
+            (item) => item.captured?.slice(0, 10) ?? "unknown",
           ),
-        )}
+        ).map(([date, group]) => (
+          <section
+            key={date}
+            data-date={date}
+            hidden={!group?.some((item) => visible.has(item.id))}
+          >
+            <h2>
+              {date === "unknown"
+                ? "撮影日不明"
+                : new Date(`${date}T00:00:00Z`).toLocaleDateString("ja-JP", {
+                    dateStyle: "long",
+                    timeZone: "UTC",
+                  })}
+            </h2>
+            {group?.map((item) => (
+              <button
+                type="button"
+                key={item.id}
+                data-id={item.id}
+                aria-label={`${item.title}、${item.kind === "video" ? "動画" : "写真"}${item.shared ? "、共有中" : ""}`}
+                hidden={!visible.has(item.id)}
+                aria-pressed={chosen?.has(item.id)}
+                title="長押しまたは Shift + Enter で選択"
+                aria-keyshortcuts="Shift+Enter"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  const p = press.current;
+                  clearTimeout(p.timer);
+                  p.ignore = !e.isPrimary || e.button !== 0;
+                  if (p.ignore) return;
+                  p.x = e.clientX;
+                  p.y = e.clientY;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  p.timer = window.setTimeout(() => {
+                    p.ignore = true;
+                    toggle(item);
+                  }, 500);
+                }}
+                onPointerMove={(e) => {
+                  const p = press.current;
+                  if (
+                    e.currentTarget.hasPointerCapture(e.pointerId) &&
+                    Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10
+                  ) {
+                    clearTimeout(p.timer);
+                    p.ignore = true;
+                  }
+                }}
+                onPointerCancel={() => {
+                  clearTimeout(press.current.timer);
+                  press.current.ignore = true;
+                }}
+                onPointerUp={() => clearTimeout(press.current.timer)}
+                onClick={(e) => {
+                  // 長押しやスワイプ直後の合成クリックでは閲覧も選択も行わない。
+                  if (e.detail && press.current.ignore) return;
+                  if (chosen || e.shiftKey) toggle(item);
+                  else show({ group: shown, index: shown.indexOf(item) });
+                }}
+              >
+                {item.preview && (
+                  <Thumbnail
+                    key={item.thumbnailVersion}
+                    id={item.id}
+                    thumbnailVersion={item.thumbnailVersion}
+                  />
+                )}
+                {!item.preview && (
+                  <Icon name={item.kind === "video" ? "video" : "photo"} />
+                )}
+                {item.shared && (
+                  <small className="shared">
+                    <Icon name="people" />
+                  </small>
+                )}
+                {item.kind === "video" && (
+                  <small className="video">
+                    <Icon name="video" />
+                  </small>
+                )}
+              </button>
+            ))}
+          </section>
+        ))}
       </div>
       <button
         type="button"
