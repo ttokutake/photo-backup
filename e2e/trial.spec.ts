@@ -5,7 +5,8 @@ const path = "/api/trial-reset";
 test("settings reset requires confirmation, clears only the catalog and allows another trial", async ({
   page,
 }) => {
-  await page.setExtraHTTPHeaders({ "x-test-space": `trial-${randomUUID()}` });
+  const space = { "x-test-space": `trial-${randomUUID()}` };
+  await page.setExtraHTTPHeaders(space);
   let requests = 0;
   page.on("request", (r) => {
     if (new URL(r.url()).pathname === path) requests++;
@@ -22,6 +23,13 @@ test("settings reset requires confirmation, clears only the catalog and allows a
     await expect(page.locator("#total")).toHaveText("完了・保存済み 1件");
     await page.getByText("一覧へ").click();
     await expect(page.locator("section img")).toHaveCount(1);
+    const thumb = await page.locator("section img").getAttribute("src");
+    if (!thumb) throw Error();
+    const image = await page.request.get(thumb, { headers: space });
+    const headers = { ...space, "If-None-Match": image.headers().etag };
+    const cached = await page.request.get(thumb, { headers });
+    expect(cached.status()).toBe(304);
+    expect(cached.headers()["x-mock-reads"]).toBe("0");
     await open.click();
     await expect(reset).toBeInViewport();
     page.once("dialog", (d) => d.dismiss());
@@ -40,6 +48,9 @@ test("settings reset requires confirmation, clears only the catalog and allows a
     await expect(page.locator("#settings")).toBeHidden();
     await expect(page.getByText("試用目録を初期化しました。")).toBeVisible();
     await expect(page.getByText("表示できる項目がありません")).toBeVisible();
+    const stale = await page.request.get(thumb, { headers });
+    expect(stale.status()).toBe(404);
+    expect(stale.headers()["x-mock-reads"]).toBe("0");
     await page.reload();
     await expect(page.getByText("表示できる項目がありません")).toBeVisible();
   }

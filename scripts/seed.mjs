@@ -41,6 +41,9 @@ const catalog = [
       .digest("hex"),
     kind: video ? "video" : "photo",
     bytes: copy(name),
+    fixtureHash: createHash("sha256")
+      .update(readFileSync(`tests/fixtures/${item.id}-thumb.jpg`))
+      .digest("hex"),
     thumbnailBytes: copy(`${item.id}-thumb.jpg`),
   };
 });

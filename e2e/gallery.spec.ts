@@ -33,7 +33,9 @@ test("all routes enforce identity and current grants", async ({
     const allowed = await request.get(path);
     expect(allowed.status()).toBe(200);
     expect(allowed.headers()["cache-control"]).toBe(
-      path === "/" ? "private, no-cache, must-revalidate" : "private, no-store",
+      path === "/" || path.endsWith("/thumb")
+        ? "private, no-cache, must-revalidate"
+        : "private, no-store",
     );
     for (const [scenario, status] of [
       ["anonymous", 401],
@@ -158,22 +160,26 @@ test("mobile gallery, playback and transfer counts", async ({
       .split("\n")
       .filter(Boolean);
     writeFileSync(".seed/shell", "");
+    const thumbHits = shell.filter((row) => row === "thumb304").length;
     const revalidated = shell.filter((row) => row === "304").length;
     const shellBytes = shell.reduce(
-      (sum, row) => sum + (row === "304" ? 0 : Number(row)),
+      (sum, row) =>
+        sum + (row === "304" || row === "thumb304" ? 0 : Number(row)),
       0,
     );
     const reads = sizes.length;
     console.log(
       label,
-      requests + reads,
+      requests + reads + thumbHits,
       "requests",
       sizes.reduce((sum, n) => sum + n, nonMediaBytes + shellBytes),
       "body bytes",
       shellBytes,
       "shell bytes",
       revalidated,
-      "304s",
+      "shell 304s",
+      thumbHits,
+      "thumb 304s",
       reads,
       "reads",
       Math.round(performance.now() - since),
@@ -241,11 +247,11 @@ test("mobile gallery, playback and transfer counts", async ({
   await page.locator("#preview").getByText("閉じる").click();
   await page.reload();
   await ready();
-  await report("reload");
+  expect(await report("reload")).toBe(0);
   await page.goto("about:blank");
   await page.goto("/");
   await ready();
-  await report("revisit");
+  expect(await report("revisit")).toBe(0);
   await forestGrant(page.request, baseURL, false);
   await page.evaluate(() =>
     document.dispatchEvent(new Event("visibilitychange")),
@@ -490,4 +496,53 @@ test("revalidation displays neutral tiles without retaining private images", asy
   await expect(page.locator("#retry")).toBeVisible();
   await expect(page.locator("#loadingTiles")).toHaveCount(0);
   await expect(page.locator("#gallery button")).toHaveCount(0);
+});
+
+test("conditional thumbnails require the same authorised viewer and a current grant", async ({
+  request,
+  baseURL,
+}) => {
+  const url = "/api/media/forest/thumb";
+  const first = await request.get(url);
+  const etag = first.headers().etag;
+  expect(etag).toMatch(/^W\/"[0-9a-f]{64}"$/);
+  const headers = { "If-None-Match": etag };
+  const hit = await request.get(url, { headers });
+  expect(hit.status()).toBe(304);
+  expect(hit.headers()["cache-control"]).toBe(
+    "private, no-cache, must-revalidate",
+  );
+  expect(hit.headers()["x-mock-reads"]).toBe("0");
+  expect((await hit.body()).length).toBe(0);
+  for (const [name, value] of [
+    ["x-scenario", "b"],
+    ["x-test-space", "other-catalog"],
+    ["If-None-Match", 'W/"stale"'],
+  ]) {
+    const miss = await request.get(url, {
+      headers: { ...headers, [name]: value },
+    });
+    expect(miss.status()).toBe(200);
+    expect(miss.headers()["x-mock-reads"]).toBe("1");
+    expect(await miss.body()).toEqual(await first.body());
+  }
+  for (const who of ["unknown", "expired", "anonymous", "reassigned"]) {
+    const denied = await request.get(url, {
+      headers: { ...headers, "x-scenario": who },
+    });
+    expect([401, 403]).toContain(denied.status());
+    expect(denied.headers()["cache-control"]).toBe("private, no-store");
+    expect(denied.headers()["x-mock-reads"]).toBe("0");
+  }
+  const range = await request.get(url, {
+    headers: { ...headers, Range: "bytes=0-3" },
+  });
+  expect(range.status()).toBe(206);
+  expect(range.headers()["cache-control"]).toBe("private, no-store");
+  expect(range.headers().etag).toBeUndefined();
+  await forestGrant(request, baseURL, false);
+  const revoked = await request.get(url, { headers });
+  expect(revoked.status()).toBe(404);
+  expect(revoked.headers()["x-mock-reads"]).toBe("0");
+  expect(revoked.headers()["cache-control"]).toBe("private, no-store");
 });

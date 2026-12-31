@@ -80,7 +80,9 @@ flowchart TD
 
 [Cloudflare の制約](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) により、Static Assets の内部ルーター経由では Worker に `ctx.access` が届かない。`run_worker_first` による解決もできない。Vite の HTML、CSS、JS、manifest、PNG 3点をビルド時に厳密に選び、Worker に埋め込む。追加ファイルやシンボリックリンクでビルドを止める。配信するのは Worker と設定だけで、dist、静的配信用のバインディングや開発用の認証情報は含めない。
 
-画面資材は認証後だけ GET・HEAD を許可する。画像は PNG のバイト列を保つ。共有キャッシュを禁止し、ブラウザーは毎回 ETag で再検証する。権限を照合してから一致時に304を返す。静的ファイルの Range は416。写真や動画は別経路で毎回所有者・共有権限を検査し、許可された単一 Range だけを206で返す。メディア、目録、失敗応答は private, no-store のままとする。
+画面資材は認証後だけ GET・HEAD を許可する。画像は PNG のバイト列を保つ。共有キャッシュを禁止し、ブラウザーは毎回 ETag で再検証する。権限を照合してから一致時に304を返す。静的ファイルの Range は416。写真や動画は別経路で毎回所有者・共有権限を検査し、許可された単一 Range だけを206で返す。原本、Range、目録、失敗応答は private, no-store のままとする。
+
+縮小画像の通常 GET だけ、端末に private, no-cache, must-revalidate で保存を許可する。確定後の縮小画像は上書きせず、再登録では別の UUID を発行する。Worker は Access と現在の目録の権限を確認した上で、世帯・閲覧者・項目・保存時の識別子・長さから作る ETag が一致すれば 304 を返し、B2 を読まない。B2 をアプリ外で変更しても目録からは検出できない。端末に保存されたバイトは共有解除・ログアウト・初期化後もブラウザーが削除するまで残り得る。
 
 ## 通信の基準値
 
