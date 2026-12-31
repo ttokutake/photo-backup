@@ -100,6 +100,8 @@ jobs:
           node infra/release.test.mjs
           test "$(node -p "require('./package.json').devDependencies.wrangler")" = "$WRANGLER_VERSION"
       - run: pnpm build
+      - name: Test catalog migration and administrator reset in isolated workerd
+        run: node scripts/catalog.test.mjs
       - run: pnpm exec playwright install --with-deps webkit
       - name: Compare dry-run inputs and test with Chrome and WebKit
         id: verified
@@ -162,13 +164,11 @@ jobs:
         id: current
         env:
           GH_TOKEN: ${{ github.token }}
-          PHOTO_BACKUP_RESET_HEAD: ${{ vars.PHOTO_BACKUP_RESET_HEAD }}
         run: bash infra/check-main.sh
       - id: inspect
         env:
           PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
           TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
-          RESET_HEAD: ${{ steps.current.outputs.reset_head }}
           MANIFEST: ${{ needs.verify.outputs.manifest }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
@@ -205,7 +205,6 @@ jobs:
           TIME: ${{ needs.audit.outputs.time }}
           SCOPE: ${{ needs.audit.outputs.scope }}
           TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
-          RESET_HEAD: ${{ steps.current.outputs.reset_head }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}

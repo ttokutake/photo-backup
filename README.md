@@ -30,6 +30,7 @@ pnpm test
 bash infra/check-main.test.sh
 node infra/release.test.mjs
 pnpm build
+node scripts/catalog.test.mjs
 pnpm exec playwright install --with-deps chromium webkit
 pnpm test:e2e
 ```

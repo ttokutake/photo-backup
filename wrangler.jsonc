@@ -8,7 +8,7 @@
     "bindings": [
       {
         "name": "HOUSEHOLD",
-        "class_name": "HouseholdV2"
+        "class_name": "Household"
       }
     ]
   },
@@ -16,10 +16,6 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["Household"]
-    },
-    {
-      "tag": "v2",
-      "new_sqlite_classes": ["HouseholdV2"]
     }
   ]
 }

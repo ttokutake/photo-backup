@@ -8,7 +8,7 @@ import {
   type Receipt,
 } from "../shared/backup";
 import { contentId, fits, matchesHeader, valid } from "./backup";
-import { initialize } from "./db/schema";
+import { bind, initialize } from "./db/schema";
 import { describeMedia, type Entry } from "./library";
 
 import { checkParts, present, type StorageEnv, s3 } from "./s3";
@@ -49,11 +49,10 @@ function sized(req: Request, max: number) {
 
 export class Household extends DurableObject<Bindings> {
   private sql = this.ctx.storage.sql;
-  private generation?: string;
   private busy = new Set<string>();
   constructor(ctx: DurableObjectState, env: Bindings) {
     super(ctx, env);
-    initialize(this.sql);
+    initialize(ctx.storage);
     if (env.SEED) {
       for (const entry of JSON.parse(env.SEED)) {
         this.sql.exec(
@@ -76,33 +75,24 @@ export class Household extends DurableObject<Bindings> {
     // Pin each verified account on first use, before any asynchronous work.
     const subject = req.headers.get("X-Subject");
     if (!subject || !/^[a-f0-9]{64}$/.test(subject)) return empty(403);
-    const kv = this.ctx.storage.kv;
-    const known = kv.get(`identity:${owner}`);
-    if (known === undefined) {
-      if (kv.get(owner === "a" ? "identity:b" : "identity:a") === subject)
-        return empty(403);
-      kv.put(`identity:${owner}`, subject);
-    } else if (known !== subject) return empty(403);
-    // A restored catalog must not reuse old grants. The generation lives outside SQLite.
+    const stamp = bind(this.sql, owner, subject);
+    if (!stamp) return empty(403);
+    // Data Studio can reset a live instance. Never cache grants or identity pins.
     const epoch = req.headers.get("X-Share-Epoch");
-    // Forget stale grants even if a prior environment value is accidentally reused.
-    if (this.generation !== (epoch ?? "")) {
-      const stored = this.sql
-        .exec<{ epoch: string }>("SELECT epoch FROM generation WHERE id=1")
-        .toArray()[0];
-      if (stored?.epoch !== (epoch ?? "")) {
-        this.ctx.storage.transactionSync(() => {
-          if (stored || !this.env.SEED || epoch !== "initial")
-            this.sql.exec(
-              "UPDATE media SET recipient=NULL WHERE recipient IS NOT NULL",
-            );
+    const stored = this.sql
+      .exec<{ epoch: string }>("SELECT epoch FROM generation WHERE id=1")
+      .toArray()[0];
+    if (stored?.epoch !== (epoch ?? "")) {
+      this.ctx.storage.transactionSync(() => {
+        if (stored || !this.env.SEED || epoch !== "initial")
           this.sql.exec(
-            "INSERT OR REPLACE INTO generation VALUES(1,?)",
-            epoch ?? "",
+            "UPDATE media SET recipient=NULL WHERE recipient IS NOT NULL",
           );
-        });
-      }
-      this.generation = epoch ?? "";
+        this.sql.exec(
+          "INSERT OR REPLACE INTO generation VALUES(1,?)",
+          epoch ?? "",
+        );
+      });
     }
     const grant = epoch ? `${epoch}:${owner}` : null;
     if (req.method === "GET") {
@@ -149,6 +139,17 @@ export class Household extends DurableObject<Bindings> {
       const input = await req.json<Manifest>().catch(() => null);
       if (!input || !valid(input)) return empty(400);
       const digest = await contentId(input);
+      // Reading the body and hashing can race an administrator reset.
+      if (
+        !this.sql
+          .exec(
+            "SELECT 1 FROM identities WHERE slot=? AND stamp=?",
+            owner,
+            stamp,
+          )
+          .toArray().length
+      )
+        return empty(409);
       // No await between the quota check and the unique reservation.
       const known = this.sql
         .exec<Row>(
@@ -233,11 +234,11 @@ export class Household extends DurableObject<Bindings> {
         "UPDATE media SET pending=? WHERE id=?",
         JSON.stringify(state),
         id,
-      );
+      ).rowsWritten > 0;
     if (action === "abort") {
       if (!state.uploadId || state.completing) return empty(409);
       state.aborting = true;
-      save();
+      if (!save()) return empty(409);
       const result = await s3(this.env, file, {
         method: "DELETE",
         uploadId: state.uploadId,
@@ -278,7 +279,7 @@ export class Household extends DurableObject<Bindings> {
         )?.[1];
         if (!uploadId) return empty(502);
         state.uploadId = uploadId;
-        save();
+        if (!save()) return empty(409);
       }
       const alreadyStored =
         !multiple &&
@@ -287,7 +288,7 @@ export class Household extends DurableObject<Bindings> {
       if (!alreadyStored) {
         if (!multiple) {
           state.putting = true;
-          save();
+          if (!save()) return empty(409);
         }
         const put = () =>
           s3(this.env, file, {
@@ -320,7 +321,7 @@ export class Household extends DurableObject<Bindings> {
             result.status === 200)
         ) {
           state.reconcile = true;
-          save();
+          if (!save()) return empty(409);
           await result?.body?.cancel().catch(() => {});
           await checkParts(
             this.env,
@@ -337,7 +338,7 @@ export class Household extends DurableObject<Bindings> {
         delete state.reconcile;
         state.tags.push(tag);
       } else state.tags.push("confirmed");
-      save();
+      if (!save()) return empty(409);
       return Response.json({
         id,
         next: next + 1,
@@ -356,7 +357,7 @@ export class Household extends DurableObject<Bindings> {
         !(await present(this.env, file, identity, data.bytes))
       ) {
         state.completing = true;
-        save();
+        if (!save()) return empty(409);
         const parts = state.tags
           .map(
             (tag, i) =>
@@ -383,7 +384,7 @@ export class Household extends DurableObject<Bindings> {
       data.thumbnailBytes = state.thumbnail;
     } else if (thumb.byteLength) {
       state.thumbnail = thumb.byteLength;
-      save();
+      if (!save()) return empty(409);
       const saved = await s3(this.env, preview, {
         method: "PUT",
         body: thumb,
@@ -392,12 +393,13 @@ export class Household extends DurableObject<Bindings> {
       if (saved.status !== 200) return empty(502);
       data.thumbnailBytes = thumb.byteLength;
     }
-    this.sql.exec(
+    const committed = this.sql.exec(
       "UPDATE media SET ready=1,reserved=?,data=?,pending=NULL WHERE id=?",
       data.bytes + data.thumbnailBytes,
       JSON.stringify(data),
       id,
     );
+    if (!committed.rowsWritten) return empty(409);
     return Response.json({ id, next, complete: true } satisfies Receipt);
   }
 }
