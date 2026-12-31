@@ -28,7 +28,7 @@ function change(page: Page, type: string) {
   }, type);
 }
 async function enableWifi(page: Page) {
-  await page.getByRole("button", { name: "設定" }).click();
+  await page.getByRole("button", { name: "設定" }).last().click();
   await page.getByRole("checkbox", { name: "Wi-Fi 接続時のみ送信" }).check();
   await page.locator("#settings form button").click();
   await expect(page.locator("#wifi")).toBeHidden();
@@ -52,7 +52,7 @@ test("Wi-Fi only fails closed without type support and normal mode still works",
   await expect(page.locator("#wifi")).toBeChecked();
   await expect(page.locator("#begin")).toBeDisabled();
   expect(writes).toBe(0);
-  await page.locator("#openSettings").click();
+  await page.locator("#addition").getByRole("button", { name: "設定" }).click();
   page.once("dialog", (dialog) => dialog.dismiss());
   await page.locator("#wifi").click();
   await expect(page.locator("#wifi")).toBeChecked();
@@ -395,7 +395,7 @@ test("stored Wi-Fi setting and a restriction from another tab both block cellula
   await expect(page.locator("#wifi")).toBeChecked();
   await page.locator("#files").setInputFiles(jpeg);
   await expect(page.locator("#begin")).toBeDisabled();
-  await page.locator("#openSettings").click();
+  await page.locator("#addition").getByRole("button", { name: "設定" }).click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.locator("#wifi").uncheck();
   await page.locator("#settings form button").click();

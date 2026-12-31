@@ -30,6 +30,7 @@ test("folder selection is recursive, additive, private until start and content-d
     if (req.method() !== "GET") writes.push(new URL(req.url()).pathname);
   });
   await page.goto("/");
+  await page.locator("#pick").click();
   const button = page.getByRole("button", { name: "フォルダから一括追加" });
   const open = page.waitForEvent("filechooser");
   await button.click();
@@ -146,6 +147,7 @@ test("unsupported directory picker leaves the regular picker available", async (
   });
   await page.goto("/");
   await expect(page.locator("#pick")).toBeEnabled();
+  await page.locator("#pick").click();
   await expect(page.locator("#folder")).toBeHidden();
   await page.locator("#files").setInputFiles("tests/fixtures/night.jpg");
   await expect(page.locator("#all")).toBeChecked();
@@ -160,7 +162,7 @@ test("returning from a picker keeps exclusions only for the same authenticated m
   await page.locator("#all").uncheck();
   for (const user of ["a", "b"]) {
     const opening = page.waitForEvent("filechooser");
-    await page.locator("#pick").click();
+    await page.locator("#pickFiles").click();
     const chooser = await opening;
     await page.setExtraHTTPHeaders({ "x-scenario": user });
     await page.evaluate(() =>

@@ -220,7 +220,7 @@ test("mobile gallery, playback and transfer counts", async ({
     ),
   ).toBe(true);
   expect(await report("download")).toBe(1);
-  await page.getByText("閉じる").click();
+  await page.locator("#preview").getByText("閉じる").click();
   await page
     .getByText(/夕暮れ/)
     .first()
@@ -238,7 +238,7 @@ test("mobile gallery, playback and transfer counts", async ({
     )
     .toBe(true);
   await report("play + seek");
-  await page.getByText("閉じる").click();
+  await page.locator("#preview").getByText("閉じる").click();
   await page.reload();
   await ready();
   await report("reload");
@@ -293,8 +293,7 @@ test("standalone manifest and protected icons", async ({ request }) => {
 
 test("review selected items full screen", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "選択", exact: true }).click();
-  await page.getByText("夜明けの山").click();
+  await page.locator("[data-id=dawn]").press("Shift+Enter");
   await page.getByText("森の朝").click();
   await expect(page.locator("output")).toHaveText("2件選択中");
   await page.getByText("選択分を見る").click();
@@ -302,8 +301,8 @@ test("review selected items full screen", async ({ page }) => {
   await page.getByLabel("次へ").click();
   await expect(page.locator("#title")).toHaveText("森の朝");
   await expect(page.getByLabel("次へ")).toBeDisabled();
-  await page.getByText("閉じる").click();
-  await page.getByText("キャンセル").click();
+  await page.locator("#preview").getByText("閉じる").click();
+  await page.getByText("選択終了").click();
   await page.getByRole("button", { name: "共有中", exact: true }).click();
   await expect(page.locator("section button:visible")).toHaveCount(2);
 });
@@ -406,4 +405,89 @@ test("pagehide clears the original and gallery before the browser can snapshot t
     ).length;
   });
   expect(remaining).toBe(0);
+});
+
+test("the add dialog preserves the gallery and its network state", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.waitForFunction(
+    () =>
+      document.images.length === 3 &&
+      Array.from(document.images).every((i) => i.complete),
+  );
+  const calls: string[] = [];
+  page.on("request", (r) => calls.push(r.method()));
+  const image = await page.locator("section img").first().elementHandle();
+  const pick = page.locator("#pick");
+  await pick.tap();
+  const modal = page.locator("#addition");
+  await expect(modal).toBeVisible();
+  await expect(modal.getByText("写真・動画を選ぶ")).toBeVisible();
+  await expect(page.locator("#library")).toBeVisible();
+  await modal.getByText("閉じる").tap();
+  await expect(modal).toBeHidden();
+  await pick.click();
+  await page.keyboard.press("Escape");
+  await expect(modal).toBeHidden();
+  expect(await image?.evaluate((el) => el.isConnected)).toBe(true);
+  expect(calls).toEqual([]);
+});
+test("holding selects once, dragging and scrolling cancel, taps toggle then preview", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const tile = page.locator("[data-id=dawn]");
+  const other = page.locator("[data-id=forest]");
+  await tile.scrollIntoViewIfNeeded();
+  const rect = await tile.boundingBox();
+  if (!rect) throw Error();
+  const x = rect.x + 30,
+    y = rect.y + 30;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 25, y);
+  await page.waitForTimeout(550);
+  await page.mouse.up();
+  await expect(page.locator("#selection")).toBeHidden();
+  await expect(page.locator("#preview")).toHaveCount(0);
+  await page.mouse.down();
+  await page.evaluate(() => window.dispatchEvent(new Event("scroll")));
+  await page.waitForTimeout(550);
+  await page.mouse.up();
+  await expect(page.locator("#selection")).toBeHidden();
+  await expect(page.locator("#preview")).toHaveCount(0);
+  await page.mouse.down();
+  await expect(tile).toHaveAttribute("aria-pressed", "true");
+  await page.mouse.up();
+  await expect(page.locator("output")).toHaveText("1件選択中");
+  await other.tap();
+  await expect(page.locator("output")).toHaveText("2件選択中");
+  await other.tap();
+  await tile.tap();
+  await expect(page.locator("#selection")).toBeHidden();
+  await tile.tap();
+  await expect(page.locator("#title")).toHaveText("夜明けの山");
+});
+
+test("revalidation displays neutral tiles without retaining private images", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.locator("section img")).toHaveCount(3);
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/media", async (route) => {
+    await gate.promise;
+    await route.fulfill({ status: 401 });
+  });
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(page.locator("#loadingTiles")).toBeVisible();
+  await expect(page.locator("#gallery button")).toHaveCount(0);
+  await expect(page.locator("img")).toHaveCount(0);
+  gate.resolve();
+  await expect(page.locator("#retry")).toBeVisible();
+  await expect(page.locator("#loadingTiles")).toHaveCount(0);
+  await expect(page.locator("#gallery button")).toHaveCount(0);
 });

@@ -83,7 +83,6 @@ type Props = {
   local: boolean;
   refresh: () => void;
   children: ReactNode;
-  select: ReactNode;
 };
 function empty() {
   return {
@@ -121,6 +120,7 @@ export class Backup extends Component<Props, State> {
     temporary: false,
     ...connection(false),
   };
+  private addition = createRef<HTMLDialogElement>();
   private settings = createRef<HTMLDialogElement>();
   private meter = createRef<HTMLDivElement>();
   private files = createRef<HTMLInputElement>();
@@ -160,6 +160,13 @@ export class Backup extends Component<Props, State> {
     const { member } = this.props;
     if (!member || member === prev.member) return;
     if (this.owner !== member) this.clear();
+    else if (
+      this.state.candidates.length ||
+      this.state.scanning ||
+      this.state.skipped ||
+      this.state.emptyFolder
+    )
+      this.addition.current?.showModal();
     if (this.owner !== member || !this.state.temporary) {
       const pref = preference(member);
       this.setState({ ...pref, ...connection(pref.wifi) });
@@ -167,6 +174,7 @@ export class Backup extends Component<Props, State> {
     this.owner = member;
   }
   clear(preserve = false) {
+    this.addition.current?.close();
     this.settings.current?.close();
     const active = this.run;
     this.run = undefined;
@@ -266,6 +274,15 @@ export class Backup extends Component<Props, State> {
     }
     this.setState({ wifi, ...connection(wifi) });
   };
+  private openSettings = () => {
+    this.checkConnection();
+    this.setState({ settingsOpen: true, resetNotice: "" });
+    this.settings.current?.showModal();
+  };
+  private dismiss = () => {
+    if (this.state.started) this.props.refresh();
+    else this.clear();
+  };
   private choose = (source: HTMLInputElement | null) => {
     this.openedBy = this.props.member;
     this.setState({
@@ -287,6 +304,8 @@ export class Backup extends Component<Props, State> {
       this.setState({ scanning: "" });
       return;
     }
+    if (this.props.member === this.owner && !this.addition.current?.open)
+      this.addition.current?.showModal();
     this.scan = files;
     const total = files.length;
     let last = 0;
@@ -387,7 +406,7 @@ export class Backup extends Component<Props, State> {
     }));
   };
   render() {
-    const { member, local, children, select, refresh } = this.props;
+    const { member, local, children, refresh } = this.props;
     const active = !!member && member === this.owner;
     const {
       candidates,
@@ -442,11 +461,7 @@ export class Backup extends Component<Props, State> {
             id="openSettings"
             aria-haspopup="dialog"
             disabled={busy}
-            onClick={() => {
-              this.checkConnection();
-              this.setState({ settingsOpen: true, resetNotice: "" });
-              this.settings.current?.showModal();
-            }}
+            onClick={this.openSettings}
           >
             設定
           </button>
@@ -461,191 +476,224 @@ export class Backup extends Component<Props, State> {
               type="button"
               id="pick"
               disabled={busy}
-              onClick={() => this.choose(this.files.current)}
+              aria-haspopup="dialog"
+              onClick={() => this.addition.current?.showModal()}
             >
               ＋ 追加
             </button>
-            {!panel && select}
           </div>
-          <input
-            id="files"
-            ref={this.files}
-            type="file"
-            accept="image/*,video/*"
-            multiple
-            hidden
-          />
-          <input
-            id="directory"
-            ref={this.directory}
-            type="file"
-            {...{ webkitdirectory: "" }}
-            multiple
-            hidden
-          />
-          <button
-            type="button"
-            id="folder"
-            hidden={!supportsFolder}
-            disabled={busy}
-            onClick={() => this.choose(this.directory.current)}
+          <dialog
+            id="addition"
+            aria-labelledby="additionTitle"
+            ref={this.addition}
+            onCancel={(event) => {
+              if (event.target !== event.currentTarget) return;
+              event.preventDefault();
+              if (!busy) this.dismiss();
+            }}
           >
-            フォルダから一括追加
-          </button>
-          <p id="scanning" hidden={!scanning} aria-live="polite">
-            {scanning}
-          </p>
-          <div id="backup" hidden={!panel}>
-            <div id="meter" ref={this.meter}>
-              <p
-                id="connection"
-                aria-live="polite"
-                hidden={!blocked && !temporary}
-              >
-                {blocked || temporary ? warning : ""}
-              </p>
-              <p id="total" aria-live="polite">
-                {progress
-                  ? processed === progress.total
-                    ? `完了・保存済み ${processed}件`
-                    : `処理済み ${processed} / ${progress.total}件（${Math.floor((processed * 100) / progress.total)}%）`
-                  : `${selected}件 ・ ${size(bytes)}`}
-              </p>
-              <div id="details" hidden={!progress}>
-                <progress
-                  id="progress"
-                  aria-label="処理済み件数"
-                  value={processed}
-                  max={progress?.total ?? 1}
-                />
-                <p id="results">
-                  {progress &&
-                    `新規 ${progress.saved} ・ 保存済み ${progress.duplicates} ・ 失敗 ${progress.failed}`}
-                </p>
-                <p id="volume">
-                  {progress &&
-                    `処理済み ${size(progress.processedBytes)} / ${size(progress.bytes)}\n原本の送信確認済み ${size(progress.sent)}`}
-                </p>
-                <div id="current">{progress?.current}</div>
-                <strong id="stage">{stopping || progress?.stage}</strong>
-              </div>
-              <div className="toolbar">
-                <button
-                  type="button"
-                  id="dismiss"
-                  disabled={busy}
-                  onClick={refresh}
-                >
-                  {started && !running ? "一覧へ" : "取り消す"}
-                </button>
-                <button
-                  type="button"
-                  id="begin"
-                  disabled={running ? !!stopping : !selected || blocked || busy}
-                  onClick={this.start}
-                >
-                  {running ? "一時停止" : resume ? "再開" : "バックアップ開始"}
-                </button>
-              </div>
-            </div>
-            <h2>バックアップする項目</h2>
-            <p>
-              <span id="destination">
-                {local
-                  ? "ローカル試験用です。合成データだけを選んでください。"
-                  : "開始すると非公開の B2 に送信します。"}
-              </span>
-              処理中はこの画面を開いたままにしてください。
-            </p>
             <div className="toolbar">
-              <label>
-                <input
-                  type="checkbox"
-                  id="all"
-                  disabled={busy || !available}
-                  checked={selected > 0 && selected === available}
-                  ref={(el) => {
-                    if (el)
-                      el.indeterminate = selected > 0 && selected < available;
-                  }}
-                  onChange={(e) => this.change(e.target.checked)}
-                />
-                全選択
-              </label>
-              <button
-                type="button"
-                id="clearFiles"
-                disabled={busy}
-                onClick={() =>
-                  candidates.some((c) => c.done) ? refresh() : this.clear()
-                }
-              >
-                候補をクリア
+              <h2 id="additionTitle">写真・動画の追加</h2>
+              <button type="button" disabled={busy} onClick={this.openSettings}>
+                設定
+              </button>
+              <button type="button" disabled={busy} onClick={this.dismiss}>
+                閉じる
               </button>
             </div>
-            <p
-              id="excluded"
-              hidden={!skipped && !emptyFolder}
-              aria-live="polite"
+            <button
+              type="button"
+              id="pickFiles"
+              disabled={busy}
+              onClick={() => this.choose(this.files.current)}
             >
-              {emptyFolder && "選んだフォルダにファイルがありません。"}
-              {skipped > 0 && `対象外 ${skipped}件（非対応形式・空・15 GB超）`}
+              写真・動画を選ぶ
+            </button>
+            <input
+              id="files"
+              ref={this.files}
+              type="file"
+              accept="image/*,video/*"
+              multiple
+              hidden
+            />
+            <input
+              id="directory"
+              ref={this.directory}
+              type="file"
+              {...{ webkitdirectory: "" }}
+              multiple
+              hidden
+            />
+            <button
+              type="button"
+              id="folder"
+              hidden={!supportsFolder}
+              disabled={busy}
+              onClick={() => this.choose(this.directory.current)}
+            >
+              フォルダから一括追加
+            </button>
+            <p id="scanning" hidden={!scanning} aria-live="polite">
+              {scanning}
             </p>
-            <div id="candidates" key={offset}>
-              {(running && this.run ? this.run.queue : candidates)
-                .slice(offset, end)
-                .map((c) => (
-                  <label key={c.key}>
-                    <input
-                      type="checkbox"
-                      checked={c.checked}
-                      disabled={c.done || busy}
-                      onChange={(e) => this.change(e.target.checked, c)}
-                    />
-                    {c.file.webkitRelativePath || c.file.name}
-                    <span
-                      data-saved={
-                        c.done
-                          ? c.status === "保存済み"
-                            ? "existing"
-                            : "new"
-                          : undefined
-                      }
-                    >
-                      {c.status ?? size(c.file.size)}
-                    </span>
-                  </label>
-                ))}
-            </div>
-            <div
-              className="toolbar"
-              id="pages"
-              hidden={candidates.length <= pageSize}
-            >
-              <button
-                type="button"
-                id="backPage"
-                disabled={!offset}
-                onClick={() => this.setState({ offset: offset - pageSize })}
+            <div id="backup" hidden={!panel}>
+              <div id="meter" ref={this.meter}>
+                <p
+                  id="connection"
+                  aria-live="polite"
+                  hidden={!blocked && !temporary}
+                >
+                  {blocked || temporary ? warning : ""}
+                </p>
+                <p id="total" aria-live="polite">
+                  {progress
+                    ? processed === progress.total
+                      ? `完了・保存済み ${processed}件`
+                      : `処理済み ${processed} / ${progress.total}件（${Math.floor((processed * 100) / progress.total)}%）`
+                    : `${selected}件 ・ ${size(bytes)}`}
+                </p>
+                <div id="details" hidden={!progress}>
+                  <progress
+                    id="progress"
+                    aria-label="処理済み件数"
+                    value={processed}
+                    max={progress?.total ?? 1}
+                  />
+                  <p id="results">
+                    {progress &&
+                      `新規 ${progress.saved} ・ 保存済み ${progress.duplicates} ・ 失敗 ${progress.failed}`}
+                  </p>
+                  <p id="volume">
+                    {progress &&
+                      `処理済み ${size(progress.processedBytes)} / ${size(progress.bytes)}\n原本の送信確認済み ${size(progress.sent)}`}
+                  </p>
+                  <div id="current">{progress?.current}</div>
+                  <strong id="stage">{stopping || progress?.stage}</strong>
+                </div>
+                <div className="toolbar">
+                  <button
+                    type="button"
+                    id="dismiss"
+                    disabled={busy}
+                    onClick={this.dismiss}
+                  >
+                    {started && !running ? "一覧へ" : "取り消す"}
+                  </button>
+                  <button
+                    type="button"
+                    id="begin"
+                    disabled={
+                      running ? !!stopping : !selected || blocked || busy
+                    }
+                    onClick={this.start}
+                  >
+                    {running
+                      ? "一時停止"
+                      : resume
+                        ? "再開"
+                        : "バックアップ開始"}
+                  </button>
+                </div>
+              </div>
+              <h2>バックアップする項目</h2>
+              <p>
+                <span id="destination">
+                  {local
+                    ? "ローカル試験用です。合成データだけを選んでください。"
+                    : "開始すると非公開の B2 に送信します。"}
+                </span>
+                処理中はこの画面を開いたままにしてください。
+              </p>
+              <div className="toolbar">
+                <label>
+                  <input
+                    type="checkbox"
+                    id="all"
+                    disabled={busy || !available}
+                    checked={selected > 0 && selected === available}
+                    ref={(el) => {
+                      if (el)
+                        el.indeterminate = selected > 0 && selected < available;
+                    }}
+                    onChange={(e) => this.change(e.target.checked)}
+                  />
+                  全選択
+                </label>
+                <button
+                  type="button"
+                  id="clearFiles"
+                  disabled={busy}
+                  onClick={() =>
+                    candidates.some((c) => c.done) ? refresh() : this.clear()
+                  }
+                >
+                  候補をクリア
+                </button>
+              </div>
+              <p
+                id="excluded"
+                hidden={!skipped && !emptyFolder}
+                aria-live="polite"
               >
-                前へ
-              </button>
-              <b id="range">
-                {offset + 1}–{end} / {candidates.length}件
-              </b>
-              <button
-                type="button"
-                id="nextPage"
-                disabled={end === candidates.length}
-                onClick={() => this.setState({ offset: offset + pageSize })}
+                {emptyFolder && "選んだフォルダにファイルがありません。"}
+                {skipped > 0 &&
+                  `対象外 ${skipped}件（非対応形式・空・15 GB超）`}
+              </p>
+              <div id="candidates" key={offset}>
+                {(running && this.run ? this.run.queue : candidates)
+                  .slice(offset, end)
+                  .map((c) => (
+                    <label key={c.key}>
+                      <input
+                        type="checkbox"
+                        checked={c.checked}
+                        disabled={c.done || busy}
+                        onChange={(e) => this.change(e.target.checked, c)}
+                      />
+                      {c.file.webkitRelativePath || c.file.name}
+                      <span
+                        data-saved={
+                          c.done
+                            ? c.status === "保存済み"
+                              ? "existing"
+                              : "new"
+                            : undefined
+                        }
+                      >
+                        {c.status ?? size(c.file.size)}
+                      </span>
+                    </label>
+                  ))}
+              </div>
+              <div
+                className="toolbar"
+                id="pages"
+                hidden={candidates.length <= pageSize}
               >
-                次へ
-              </button>
+                <button
+                  type="button"
+                  id="backPage"
+                  disabled={!offset}
+                  onClick={() => this.setState({ offset: offset - pageSize })}
+                >
+                  前へ
+                </button>
+                <b id="range">
+                  {offset + 1}–{end} / {candidates.length}件
+                </b>
+                <button
+                  type="button"
+                  id="nextPage"
+                  disabled={end === candidates.length}
+                  onClick={() => this.setState({ offset: offset + pageSize })}
+                >
+                  次へ
+                </button>
+              </div>
             </div>
-          </div>
-          <div id="library" hidden={panel}>
-            {children}
-          </div>
+          </dialog>
+          <div id="library">{children}</div>
         </main>
         <dialog
           id="settings"
