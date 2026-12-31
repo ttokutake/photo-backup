@@ -111,18 +111,15 @@ Access の検証済み本人情報から得た UUID のハッシュを初回 API
 
 旧 UUID 配列方式は本番未配信で、移行対象の実データはない。旧目録への自動フォールバックは行わない。メールの実変更や AUD 変更では別目録となり、古い原本や容量予約を引き継がない。変更・復元時はログインと書き込みを止め、旧目録、所有者、本人の同一性、容量、原本を照合してから別途承認した移行を行う。空の目録で運用を再開したり、枠の固定を削除して所有権を移したりしない。共有世代を更新してから本人のみで復元を検証する。
 
-## 写真の試用目録だけを1回初期化する手順
+## 本人だけの試用目録を初期化する
 
-この手順は `2e3f1976f4d0fadf50139facffcc4da8357a24ff` を第一親とする承認済みの通常マージ専用。稼働中の Household/v1、両 PIN、URL、Access、B2、Worker 本体は変更しない。対象世帯の目録・共有・予約・容量・世代・本人の紐付けを既存の SQL トリガーで消す。復元履歴や他のオブジェクトは消えない。全端末のアプリとタブを閉じ、送信と再試行が終わり、必要な原本を退避し、B2 が空だと確認できた場合だけ進める。作業中はアプリや設定を変更しない。
-
-1. 所有者が初期化を明示承認した後、GitHub → Settings → Secrets and variables → Actions → Variables で `PHOTO_BACKUP_MODE` と旧 `PHOTO_BACKUP_RESET_HEAD` がないことを確認する。両 PIN は残す。`PHOTO_BACKUP_CLEAR_TRIAL_HEAD` に承認した PR の head SHA 40桁だけを登録する。初期化せず復旧だけ行う場合、この変数は登録しない。
-2. 本人権限で通常マージする。main の初回 CI で verify・CodeQL・audit が成功し、publish がスキップされ、初期化を指定した場合だけ clear-trial が成功することを確認する。既存の Editor で [Cloudflare の公式 API](https://developers.cloudflare.com/api/durable-objects/namespaces/methods/query/) を使う。現在の設定からアプリと同じ世帯名を導出し、本人登録が1件でその人のデータしかない場合に限定する。事前照会、登録時の stamp と集計値の一致を条件とする初期化、空の確認の最大3リクエスト。利用量に算入される。
-3. 一時変数 `PHOTO_BACKUP_CLEAR_TRIAL_HEAD` を削除する。失敗・中断・結果不明なら再実行せず、配信 OFF のまま停止する。`TRIAL_GUARD`、`TRIAL_PRECHECK` 系、`TRIAL_NOT_ELIGIBLE` は初期化命令の送信前。`TRIAL_EMPTY_WITHOUT_RECEIPT` は事後照会で空、`TRIAL_UNCONFIRMED` は要確認。後者2つでは実行済みの可能性があり、再送禁止。
-4. 成功後は配信 OFF のまま Production Access audit を main・pin_candidate オフで実行する。成功後にアプリを再読み込みして確認する。再アクセスで本人情報が登録される。`PHOTO_BACKUP_MODE` を `publish` に戻すのは次回以降の配信を別途承認したときだけ。
+旧 CI 用の `PHOTO_BACKUP_CLEAR_TRIAL_HEAD` は削除し、通常配信の手順を使う。配信だけでは初期化されない。
+全端末で転送を止め、必要な原本を確保してから「設定」→「試用データを初期化」で確認する。B2 のファイルは残り、目録からの参照は消える。完了後は空の一覧を確認する。再読込で本人が再登録される。結果不明なら再送せず一覧を確認する。
+**正式運用前に設定ボタンと `POST /api/trial-reset` の処理を撤去する。**
 
 ## Data Studio で世帯の目録を初期化する
 
-これは **配信とは別に、消去を承認した管理者だけが行う操作**。通常の配信で目録は消えない。既存の `photo-backup` → `Household`（SQLite、v1）と両 PIN を維持する。初期化用の環境変数・HTTP API・追加トークンは使わない。
+これは **配信とは別に、消去を承認した管理者だけが行う操作**。通常の配信で目録は消えない。既存の `photo-backup` → `Household`（SQLite、v1）と両 PIN を維持する。Data Studio では追加トークンは使わない。
 
 ### 対象を特定する
 

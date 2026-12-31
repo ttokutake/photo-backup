@@ -73,7 +73,11 @@ async function object(request) {
 }
 // 本人情報と合成目録を供給するのはループバックのテスト環境だけ。
 const entry = `import worker from "./worker.js"
-export {Household} from "./worker.js"
+import {Household} from "./worker.js"
+export {Household}
+export class Unseeded extends Household {
+ constructor(ctx,env){super(ctx,{...env,SEED:undefined})}
+}
 export default {async fetch(req,env){
  if(new URL(req.url).hostname!=="127.0.0.1")return new Response(null,{status:403})
  const user=${test ? 'req.headers.get("x-scenario") || "a"' : JSON.stringify(process.env.PHOTO_MEMBER === "b" ? "b" : "a")}
@@ -85,7 +89,7 @@ export default {async fetch(req,env){
  const emails=["a","b"].map(address)
  if(${test ? 'req.headers.has("x-reverse")' : "false"})emails.reverse()
  const space=${test ? 'req.headers.get("x-test-space") || "gallery"' : '"local"'}
- const HOUSEHOLD={getByName(name){return env.HOUSEHOLD.getByName(space==="local"?JSON.stringify(["a","b"]):JSON.stringify([space,name]))}}
+ const HOUSEHOLD={getByName(name){return (${test} && space.startsWith("trial-")?env.UNSEEDED:env.HOUSEHOLD).getByName(space==="local"?JSON.stringify(["a","b"]):JSON.stringify([space,name]))}}
  let reads=0
  const OBJECTS={fetch(...args){reads++;return env.OBJECTS.fetch(...args)}}
  const SHARE_EPOCH=${test ? 'req.headers.get("x-test-epoch") ?? "initial"' : '"initial"'}
@@ -116,7 +120,10 @@ const runtime = new Miniflare({
             },
           },
         },
-        exports: { Household: { type: "durable-object", storage: "sqlite" } },
+        exports: {
+          Unseeded: { type: "durable-object", storage: "sqlite" },
+          Household: { type: "durable-object", storage: "sqlite" },
+        },
         env: {
           ...Object.fromEntries(
             Object.entries(bindings).map(([k, value]) => [
@@ -124,6 +131,11 @@ const runtime = new Miniflare({
               { type: "text", value },
             ]),
           ),
+          UNSEEDED: {
+            type: "durable-object",
+            worker: config.name,
+            exportName: "Unseeded",
+          },
           HOUSEHOLD: {
             type: "durable-object",
             worker: config.name,

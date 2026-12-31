@@ -9,11 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { initialize } from "../server/db/schema.ts";
 import { auditFailureCode, hash, audit as inspect } from "./access.mjs";
-import { clearTrial } from "./clear-trial.mjs";
 import { manifest, publish as release, releaseCode } from "./release.mjs";
 
 function setup(ctx) {
@@ -173,7 +170,6 @@ function setup(ctx) {
   const publish = (e, cli, fetcher) => release(e, cli, fetcher, trust);
   return {
     t,
-    trust,
     env,
     dir,
     w,
@@ -1234,155 +1230,5 @@ test("fail closed before and after CLI without leaking provider responses", asyn
       (error) => releaseCode(error) === code && !error.stack.includes(secret),
     );
     assert.equal(executions, status === 503 ? 1 : 0);
-  }
-});
-
-async function trialFixture(ctx, scenario) {
-  const state = setup(ctx);
-  const { env, t, app, authorize, request, trust } = state;
-  deploy(state);
-  Object.assign(env, {
-    GITHUB_RUN_ATTEMPT: "1",
-    GITHUB_ACTOR: "ttokutake",
-    GITHUB_TRIGGERING_ACTOR: "ttokutake",
-    TRIAL_HEAD: "d".repeat(40),
-    PHOTO_BACKUP_MODE: "",
-  });
-  await authorize();
-  const db = new DatabaseSync(":memory:");
-  ctx.after(() => db.close());
-  initialize({
-    sql: db,
-    kv: { get: () => undefined },
-    transactionSync: (fn) => fn(),
-  });
-  const add = () => {
-    db.prepare("INSERT INTO identities VALUES('a','fixture',?)").run(
-      crypto.randomUUID(),
-    );
-    db.prepare("INSERT INTO generation VALUES(1,?)").run(
-      scenario === "epoch" ? "other" : t.SHARE_EPOCH,
-    );
-    db.exec(
-      "INSERT INTO media VALUES('one','a','data','shared',4,1,'{}',NULL),('two','a','pending',NULL,5,0,'{}','[]')",
-    );
-  };
-  add();
-  if (scenario === "other")
-    db.exec("INSERT INTO identities VALUES('b','another','another')");
-  if (scenario === "foreign") db.exec("UPDATE media SET owner='b'");
-  if (scenario === "trigger") db.exec("DROP TRIGGER reset_catalog");
-  const sqlCalls = [];
-  const run = async (sql, params) =>
-    db
-      .prepare(sql)
-      .all(...params)
-      .map((row) => Object.values(row));
-  const send = async (url, opt) => {
-    if (opt.method !== "POST") return request(url, opt);
-    assert.equal(
-      url,
-      `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/workers/durable_objects/namespaces/${"a".repeat(32)}/query/v2`,
-    );
-    assert.equal(opt.redirect, "manual");
-    assert.equal(
-      opt.headers.Authorization,
-      `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
-    );
-    const body = JSON.parse(opt.body);
-    assert.equal(body.jurisdiction, "none");
-    assert.equal(
-      body.durable_object_name,
-      hash(
-        JSON.stringify([
-          "photo-catalog-v1",
-          `sha256:${hash(app.aud)}`,
-          ...JSON.parse(env.ACCESS_ALLOWED_EMAILS_JSON),
-        ]),
-      ),
-    );
-    assert.equal(body.queries.length, 1);
-    const { sql, params } = body.queries[0];
-    sqlCalls.push({ sql, params });
-    if (scenario === "denied") return new Response("private", { status: 403 });
-    const write = sql.startsWith("INSERT");
-    if (write && scenario === "race")
-      db.exec("UPDATE media SET pending='[1]' WHERE ready=0");
-    if (write && scenario === "reject")
-      return new Response(null, { status: 503 });
-    const rows = await run(sql, params);
-    if (write && scenario === "lost") throw Error("private");
-    return Response.json({ success: true, result: { results: [{ rows }] } });
-  };
-  return {
-    env,
-    sqlCalls,
-    add,
-    run,
-    clear: () => clearTrial(env, send, trust),
-    items: () => db.prepare("SELECT count(*) n FROM media").get().n,
-  };
-}
-test("only a fresh, approved trial can consume its registration once", async (ctx) => {
-  const f = await trialFixture(ctx);
-  await f.clear();
-  assert.equal(f.items(), 0);
-  assert.equal(f.sqlCalls.length, 3);
-  const { sql, params } = f.sqlCalls[1];
-  f.add();
-  assert.deepEqual(await f.run(sql, params), []);
-  assert.equal(f.items(), 2);
-});
-test("mismatched approval, actor, scope and pins block even the first query", async (ctx) => {
-  const f = await trialFixture(ctx);
-  for (const [key, value] of Object.entries({
-    GITHUB_RUN_ATTEMPT: "2",
-    GITHUB_ACTOR: "other",
-    GITHUB_TRIGGERING_ACTOR: "other",
-    GITHUB_EVENT_NAME: "workflow_dispatch",
-    PHOTO_BACKUP_MODE: "publish",
-    TRIAL_HEAD: "a".repeat(40),
-    PHOTO_BACKUP_PIN: hash("other"),
-    PHOTO_BACKUP_SQLITE_PIN: hash("other"),
-    TIME: "0",
-    SCOPE: "",
-    ACCESS_ALLOWED_EMAILS_JSON: "[]",
-  })) {
-    const old = f.env[key];
-    f.env[key] = value;
-    await assert.rejects(f.clear(), { message: "TRIAL_GUARD" });
-    f.env[key] = old;
-  }
-  assert.equal(f.sqlCalls.length, 0);
-});
-test("foreign catalog, concurrent writes and lost responses never authorize a retry", async (ctx) => {
-  for (const scenario of [
-    "other",
-    "foreign",
-    "epoch",
-    "trigger",
-    "denied",
-    "race",
-    "lost",
-    "reject",
-  ]) {
-    const f = await trialFixture(ctx, scenario);
-    const write = ["race", "lost", "reject"].includes(scenario);
-    await assert.rejects(f.clear(), {
-      message:
-        scenario === "lost"
-          ? "TRIAL_EMPTY_WITHOUT_RECEIPT"
-          : write
-            ? "TRIAL_UNCONFIRMED"
-            : scenario === "denied"
-              ? "TRIAL_PRECHECK_HTTP_403"
-              : "TRIAL_NOT_ELIGIBLE",
-    });
-    assert.equal(f.sqlCalls.length, write ? 3 : 1);
-    assert.equal(
-      f.sqlCalls.filter((x) => x.sql.startsWith("INSERT")).length,
-      write ? 1 : 0,
-    );
-    assert.equal(f.items(), scenario === "lost" ? 0 : 2);
   }
 });
