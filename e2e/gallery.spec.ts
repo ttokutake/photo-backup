@@ -217,14 +217,19 @@ test("mobile gallery, playback and transfer counts", async ({
     960,
   );
   await report("photo");
-  const save = page.waitForEvent("download");
-  await page.getByRole("link").click();
-  const file = await save;
-  expect(
-    readFileSync(await file.path()).equals(
-      readFileSync("tests/fixtures/dawn.jpg"),
-    ),
-  ).toBe(true);
+  async function downloadOriginal(name: string) {
+    const link = page.getByRole("link", { name: "ダウンロード", exact: true });
+    await expect(link).toHaveText("ダウンロード");
+    const save = page.waitForEvent("download");
+    await link.click();
+    const file = await save;
+    expect(
+      readFileSync(await file.path()).equals(
+        readFileSync(`tests/fixtures/${name}`),
+      ),
+    ).toBe(true);
+  }
+  await downloadOriginal("dawn.jpg");
   expect(await report("download")).toBe(1);
   await page
     .locator("#preview")
@@ -244,6 +249,8 @@ test("mobile gallery, playback and transfer counts", async ({
     )
     .toBe(true);
   await report("play + seek");
+  await downloadOriginal("dune.mp4");
+  await report("video download");
   await page
     .locator("#preview")
     .getByRole("button", { name: "閉じる" })
