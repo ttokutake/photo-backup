@@ -103,6 +103,7 @@ function empty() {
 type State = ReturnType<typeof empty> & {
   resetNotice: string;
   resetting: boolean;
+  checkOnClose: boolean;
   settingsOpen: boolean;
   wifi: boolean;
   temporary: boolean;
@@ -114,6 +115,7 @@ export class Backup extends Component<Props, State> {
     ...empty(),
     resetNotice: "",
     resetting: false,
+    checkOnClose: false,
     settingsOpen: false,
     wifi: false,
     temporary: false,
@@ -216,14 +218,18 @@ export class Backup extends Component<Props, State> {
         return;
       }
       if (response.status !== 204) throw Error();
+      this.settings.current?.close();
       this.setState({ resetNotice: "試用目録を初期化しました。" });
+      refresh();
     } catch {
+      if (!this.settings.current?.open) refresh();
       this.setState({
-        resetNotice: "初期化の結果を確認できません。一覧を確認してください。",
+        resetNotice:
+          "結果が不明です。再送せず、設定を閉じて一覧を確認してください。",
+        checkOnClose: !!this.settings.current?.open,
       });
     } finally {
       this.setState({ resetting: false });
-      refresh();
     }
   };
   private storage = (event: StorageEvent) => {
@@ -446,7 +452,7 @@ export class Backup extends Component<Props, State> {
           </button>
         </header>
         <main>
-          {active && this.state.resetNotice && (
+          {active && !this.state.settingsOpen && this.state.resetNotice && (
             <p role="status">{this.state.resetNotice}</p>
           )}
           <div className="toolbar">
@@ -643,7 +649,13 @@ export class Backup extends Component<Props, State> {
         </main>
         <dialog
           id="settings"
-          onClose={() => this.setState({ settingsOpen: false })}
+          onClose={() => {
+            if (this.state.checkOnClose && active) {
+              this.setState({ resetNotice: "" });
+              refresh();
+            }
+            this.setState({ settingsOpen: false, checkOnClose: false });
+          }}
           ref={this.settings}
           aria-labelledby="settingsTitle"
         >
@@ -669,9 +681,16 @@ export class Backup extends Component<Props, State> {
           {active && this.state.settingsOpen && this.props.catalogId && (
             <CatalogId key={this.props.catalogId} id={this.props.catalogId} />
           )}
-          <button type="button" disabled={busy} onClick={this.resetTrial}>
+          <button
+            type="button"
+            disabled={busy || this.state.checkOnClose}
+            onClick={this.resetTrial}
+          >
             試用データを初期化
           </button>
+          {this.state.settingsOpen && this.state.resetNotice && (
+            <p role="status">{this.state.resetNotice}</p>
+          )}
         </dialog>
       </>
     );
