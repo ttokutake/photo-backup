@@ -42,16 +42,6 @@ export function target(env) {
   check(hex(env.PHOTO_BACKUP_PIN, 64));
   return settings(env);
 }
-export function trial(env) {
-  return (
-    hex(env.TRIAL_HEAD, 40) &&
-    env.PHOTO_BACKUP_MODE === "" &&
-    env.GITHUB_EVENT_NAME === "push" &&
-    env.GITHUB_RUN_ATTEMPT === "1" &&
-    env.GITHUB_ACTOR === "ttokutake" &&
-    env.GITHUB_TRIGGERING_ACTOR === "ttokutake"
-  );
-}
 export function scope(env, audience, time, worker) {
   check(
     hex(env.MANIFEST, 64) &&
@@ -64,7 +54,6 @@ export function scope(env, audience, time, worker) {
   return hash(
     JSON.stringify([
       env.GITHUB_RUN_ID,
-      env.TRIAL_HEAD || "",
       env.GITHUB_SHA,
       env.CLOUDFLARE_ACCOUNT_ID,
       target(env),
@@ -390,12 +379,7 @@ function verifySqlite(env, namespace) {
         ),
   );
 }
-export async function activeVersion(
-  get,
-  progress = {},
-  receipt,
-  requireApp = false,
-) {
+export async function activeVersion(get, progress = {}, receipt) {
   progress.stage = "LATEST_VERSION";
   const { result: version } = await get(
     "workers/workers/photo-backup/versions/latest",
@@ -449,11 +433,10 @@ export async function activeVersion(
     progress.stage = "ASSETS_CONFIG";
     check(!Object.hasOwn(version, "assets"));
   }
-  if (receipt || requireApp) {
+  if (receipt) {
     progress.stage = "RELEASE_BINDINGS";
     check(
-      (!requireApp || !placeholder) &&
-        (receipt === undefined || version.id === receipt) &&
+      version.id === receipt &&
         version.bindings.some(
           (b) =>
             b.name === "ACCESS_ALLOWED_EMAILS_JSON" && b.type === "secret_text",
@@ -527,8 +510,7 @@ async function inspect(env, request, trust, progress) {
   if (initial) check(manual && env.PHOTO_BACKUP_PIN === "");
   else
     check(
-      trial(env) ||
-        manual ||
+      manual ||
         (["push", "schedule"].includes(env.GITHUB_EVENT_NAME) &&
           env.PHOTO_BACKUP_MODE === "publish"),
     );

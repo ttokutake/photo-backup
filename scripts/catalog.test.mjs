@@ -1,5 +1,5 @@
 // 管理操作は隔離した workerd のテスト環境に限る。アプリも開発サーバーも
-// SQL 実行や初期化のハンドラーを公開しない。
+// 任意の SQL を実行するハンドラーを公開しない。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
@@ -130,12 +130,14 @@ async function exercise(storage, open) {
     { method: "PUT", body: "" },
     `uploads/${fresh.id}/finish`,
   );
+  const busy = (await call("a", a, { method: "POST" }, "trial-reset")).status;
   sql.exec(reset);
   const staleFinish = (await finishing).status;
   open();
   const noResurrection = JSON.stringify(snapshot()) === JSON.stringify(after);
   return {
     conflict,
+    busy,
     staleFinish,
     noResurrection,
     rollback,
@@ -216,6 +218,7 @@ try {
   };
   assert.deepEqual(actual, {
     conflict: true,
+    busy: 409,
     staleFinish: 409,
     noResurrection: true,
     rollback: true,

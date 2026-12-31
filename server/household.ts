@@ -75,6 +75,24 @@ export class Household extends DurableObject<Bindings> {
     // 検証済みの各アカウントを初回利用時に、非同期処理を始める前に固定する。
     const subject = req.headers.get("X-Subject");
     if (!subject || !/^[a-f0-9]{64}$/.test(subject)) return empty(403);
+    // 試用中だけ。初期化要求では新たに本人を登録しない。
+    if (path === "/api/trial-reset") {
+      if (req.method !== "POST") return empty(405);
+      if (this.busy.size) return empty(409);
+      const reset = this.sql.exec(
+        `INSERT INTO catalog_reset(confirmation)
+         SELECT 'RESET PHOTO BACKUP' FROM identities
+         WHERE slot=? AND subject=?
+           AND NOT EXISTS (SELECT 1 FROM identities WHERE slot<>?)
+           AND NOT EXISTS (SELECT 1 FROM media WHERE owner<>?)
+         RETURNING 1`,
+        owner,
+        subject,
+        owner,
+        owner,
+      );
+      return empty(reset.toArray().length === 1 ? 204 : 409);
+    }
     const stamp = bind(this.sql, owner, subject);
     if (!stamp) return empty(403);
     // 稼働中も Data Studio で初期化できるため、共有権限や本人の紐付けをキャッシュしない。

@@ -101,6 +101,8 @@ function empty() {
   };
 }
 type State = ReturnType<typeof empty> & {
+  resetNotice: string;
+  resetting: boolean;
   settingsOpen: boolean;
   wifi: boolean;
   temporary: boolean;
@@ -110,6 +112,8 @@ type State = ReturnType<typeof empty> & {
 export class Backup extends Component<Props, State> {
   state: State = {
     ...empty(),
+    resetNotice: "",
+    resetting: false,
     settingsOpen: false,
     wifi: false,
     temporary: false,
@@ -186,6 +190,42 @@ export class Backup extends Component<Props, State> {
       if (source) source.value = "";
     this.setState(empty());
   }
+  private resetTrial = async () => {
+    const { member, refresh } = this.props;
+    if (
+      !member ||
+      this.run ||
+      this.state.resetting ||
+      !window.confirm(
+        "試用目録の保存記録・予約・使用量・共有・本人登録をすべて消します。B2 の原本は残りますが、アプリからは開けなくなります。他の端末での操作を止めてから初期化してください。",
+      )
+    )
+      return;
+    this.setState({ resetting: true, resetNotice: "" });
+    try {
+      const response = await fetch("/api/trial-reset", {
+        method: "POST",
+        headers: { "X-Photo-Member": member },
+        redirect: "error",
+      });
+      if (response.status === 409) {
+        this.setState({
+          resetNotice:
+            "本人だけが登録された試用目録で、転送中でないときに初期化できます。",
+        });
+        return;
+      }
+      if (response.status !== 204) throw Error();
+      this.setState({ resetNotice: "試用目録を初期化しました。" });
+    } catch {
+      this.setState({
+        resetNotice: "初期化の結果を確認できません。一覧を確認してください。",
+      });
+    } finally {
+      this.setState({ resetting: false });
+      refresh();
+    }
+  };
   private storage = (event: StorageEvent) => {
     if (event.key === preferenceKey(this.owner) && event.newValue === "1") {
       flushSync(() => this.setState({ wifi: true }));
@@ -360,7 +400,7 @@ export class Backup extends Component<Props, State> {
     const warning =
       notice +
       (temporary ? " 設定を保存できません。次回も確認してください。" : "");
-    const busy = !active || running || reading;
+    const busy = !active || running || reading || this.state.resetting;
     const panel = !reading && !!(candidates.length || skipped || emptyFolder);
     let selected = 0,
       bytes = 0,
@@ -398,7 +438,7 @@ export class Backup extends Component<Props, State> {
             disabled={busy}
             onClick={() => {
               this.checkConnection();
-              this.setState({ settingsOpen: true });
+              this.setState({ settingsOpen: true, resetNotice: "" });
               this.settings.current?.showModal();
             }}
           >
@@ -406,6 +446,9 @@ export class Backup extends Component<Props, State> {
           </button>
         </header>
         <main>
+          {active && this.state.resetNotice && (
+            <p role="status">{this.state.resetNotice}</p>
+          )}
           <div className="toolbar">
             <h1>ライブラリ</h1>
             <button
@@ -626,6 +669,9 @@ export class Backup extends Component<Props, State> {
           {active && this.state.settingsOpen && this.props.catalogId && (
             <CatalogId key={this.props.catalogId} id={this.props.catalogId} />
           )}
+          <button type="button" disabled={busy} onClick={this.resetTrial}>
+            試用データを初期化
+          </button>
         </dialog>
       </>
     );
