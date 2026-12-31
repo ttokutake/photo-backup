@@ -392,3 +392,18 @@ test("embedded shell bytes, conditional GET and Range always require Access", as
   }
   expect((await request.post("/")).status()).toBe(405);
 });
+
+test("pagehide clears the original and gallery before the browser can snapshot them", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.getByText("夜明けの山").click();
+  await expect(page.locator("#preview")).toBeVisible();
+  const remaining = await page.evaluate(() => {
+    window.dispatchEvent(new Event("pagehide"));
+    return document.querySelectorAll(
+      "#viewer img, #gallery button, a[download], dialog[open]",
+    ).length;
+  });
+  expect(remaining).toBe(0);
+});

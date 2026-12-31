@@ -16,6 +16,8 @@ flowchart LR
 
 ローカル開発では `scripts/dev.mjs` が模擬認証の利用者、合成目録、ファイルストリームを workerd に渡す。利用者をリクエストヘッダーで切り替えられるのは E2E のみ。Wrangler の成果物にはこれらの設定を入れず、認証設定のない要求は拒否する。ブラウザーには表示に必要な項目だけを返し、利用者 ID、保管先、署名付き GET を渡さない。
 
+画面は React で描画する。`src/main.tsx` が一覧・選択・プレビュー、`src/BackupPanel.tsx` が候補・接続制限・進捗を扱う。`src/backup.ts` は React に依存せず、明示開始後に内容照合・分割送信・再試行を進める。画面離脱時には送信を中断し、ブラウザーが画面を保存する前に表示を同期的に消す。
+
 server/household.ts が権限・進捗・目録、server/library.ts が表示情報と Range、server/worker.ts が認証と HTTP、src が画面を担当する。全経路で Access の audience と identity を検証し、許可した2人に限定する。未認証は401、対象外の利用者は403。項目は所有者か明示した共有先だけに許可し、隠した項目と未知の ID はともに404。縮小画像、原本、保存、各 Range で判定を繰り返す。単一区間を正規化し、範囲外・複数区間は416。上流のステータス、長さ、Content-Range が違えば502。Worker は本体を一括展開しない。
 
 本番では全経路に Cloudflare Access を必須とし、[配信前監査](production.md)で対象アプリのポリシー参照を照合する。非公開の B2 US West には Worker 経由で読み書きする。署名付き GET はコピーで認証を迂回できるため公開しない。外部共有リンクも作らない。将来の保存容量は2人で合計100 GBを目安とし、Workers Free の範囲を守る。
