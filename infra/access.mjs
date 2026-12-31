@@ -54,7 +54,6 @@ export function scope(env, audience, time, worker) {
   return hash(
     JSON.stringify([
       env.GITHUB_RUN_ID,
-      env.RESET_HEAD || "",
       env.GITHUB_SHA,
       env.CLOUDFLARE_ACCOUNT_ID,
       target(env),
@@ -349,18 +348,14 @@ function predatesAudit(value) {
 }
 // A binding identifies a namespace, not its storage backend or contents.
 function localHousehold(version) {
-  if (
-    !["v1", "v2"].includes(version.migration_tag) ||
-    !Array.isArray(version.bindings)
-  )
+  if (version.migration_tag !== "v1" || !Array.isArray(version.bindings))
     return;
   const binding = one(
     version.bindings.filter((b) => b?.type === "durable_object_namespace"),
   );
   if (
     binding?.name === "HOUSEHOLD" &&
-    binding.class_name ===
-      (version.migration_tag === "v1" ? "Household" : "HouseholdV2") &&
+    binding.class_name === "Household" &&
     hex(binding.namespace_id, 32) &&
     ["script_name", "environment", "dispatch_namespace"].every(
       (key) => !Object.hasOwn(binding, key),
@@ -408,7 +403,6 @@ export async function activeVersion(get, progress = {}, receipt) {
     // Eligibility is checked again against the pinned namespace and SQLite
     // metadata before a release receipt can be issued.
     const legacy =
-      version.migration_tag === "v1" &&
       namespace &&
       version.bindings.length === 4 &&
       version.exports == null &&
@@ -439,11 +433,10 @@ export async function activeVersion(get, progress = {}, receipt) {
     progress.stage = "ASSETS_CONFIG";
     check(!Object.hasOwn(version, "assets"));
   }
-  if (receipt || version.migration_tag === "v2") {
+  if (receipt) {
     progress.stage = "RELEASE_BINDINGS";
     check(
-      (!receipt || version.id === receipt) &&
-        version.migration_tag === "v2" &&
+      version.id === receipt &&
         version.bindings.some(
           (b) =>
             b.name === "ACCESS_ALLOWED_EMAILS_JSON" && b.type === "secret_text",
@@ -452,7 +445,7 @@ export async function activeVersion(get, progress = {}, receipt) {
           (b) =>
             b.name === "HOUSEHOLD" &&
             b.type === "durable_object_namespace" &&
-            b.class_name === "HouseholdV2",
+            b.class_name === "Household",
         ),
     );
   }
@@ -480,17 +473,7 @@ export async function activeVersion(get, progress = {}, receipt) {
   } else check(active?.percentage === 100 && active.version_id === version.id);
   progress.stage = "HOUSEHOLD_NAMESPACE";
   check(namespace);
-  return {
-    id: version.id,
-    namespace,
-    tag: version.migration_tag,
-    app:
-      !placeholder &&
-      version.bindings.some(
-        (b) =>
-          b.name === "ACCESS_ALLOWED_EMAILS_JSON" && b.type === "secret_text",
-      ),
-  };
+  return { id: version.id, namespace };
 }
 // Only local literals reach the public log. Discard even the message and
 // cause of transport and parsing errors, which can contain private data.
@@ -627,9 +610,7 @@ async function inspect(env, request, trust, progress) {
       app.aud,
       link.id,
       google,
-      active.tag === "v1" ? "Household" : "HouseholdV2",
-      active.tag,
-      active.namespace,
+      ...(active.namespace ? ["Household", "v1", active.namespace] : []),
     ]),
   );
   progress.stage = "PIN";

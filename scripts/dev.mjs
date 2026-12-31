@@ -73,7 +73,7 @@ async function object(request) {
 }
 // Only the loopback harness supplies identities and the synthetic catalog.
 const entry = `import worker from "./worker.js"
-export {HouseholdV2} from "./worker.js"
+export {Household} from "./worker.js"
 export default {async fetch(req,env){
  if(new URL(req.url).hostname!=="127.0.0.1")return new Response(null,{status:403})
  const user=${test ? 'req.headers.get("x-scenario") || "a"' : JSON.stringify(process.env.PHOTO_MEMBER === "b" ? "b" : "a")}
@@ -116,7 +116,7 @@ const runtime = new Miniflare({
             },
           },
         },
-        exports: { HouseholdV2: { type: "durable-object", storage: "sqlite" } },
+        exports: { Household: { type: "durable-object", storage: "sqlite" } },
         env: {
           ...Object.fromEntries(
             Object.entries(bindings).map(([k, value]) => [
@@ -127,7 +127,7 @@ const runtime = new Miniflare({
           HOUSEHOLD: {
             type: "durable-object",
             worker: config.name,
-            exportName: "HouseholdV2",
+            exportName: "Household",
           },
           SEED: { type: "text", value: JSON.stringify(catalog) },
           SHELL_LOG: {

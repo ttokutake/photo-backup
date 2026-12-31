@@ -33,15 +33,9 @@ function config(dir) {
         workers_dev: false,
         preview_urls: false,
         durable_objects: {
-          bindings: [{ name: "HOUSEHOLD", class_name: "HouseholdV2" }],
+          bindings: [{ name: "HOUSEHOLD", class_name: "Household" }],
         },
-        migrations: [
-          { tag: "v1", new_sqlite_classes: ["Household"] },
-          {
-            tag: "v2",
-            new_sqlite_classes: ["HouseholdV2"],
-          },
-        ],
+        migrations: [{ tag: "v1", new_sqlite_classes: ["Household"] }],
       }),
   );
   return c;
@@ -93,12 +87,6 @@ export async function publish(
   check(
     scope(env, env.AUDIENCE, env.TIME, { ...worker, active }) === env.SCOPE,
   );
-  // Both protected jobs validate the exact merge parents before issuing RESET_HEAD.
-  const reset = active.tag === "v1";
-  check(
-    active.app &&
-      (reset ? /^[a-f0-9]{40}$/.test(env.RESET_HEAD) : !env.RESET_HEAD),
-  );
   await login(worker.host, request);
   const age = Date.now() - Number(env.TIME);
   check(age >= 0 && age < 300000);
@@ -132,9 +120,10 @@ export async function publish(
         AUD: `sha256:${env.AUDIENCE}`,
       },
     };
-    // Keep the destructive directive out of the checked-in CLI config.
-    if (reset) settings.migrations[1].deleted_classes = ["Household"];
-    else delete settings.migrations;
+    // Existing namespaces must never receive a migration, even if the CLI
+    // cannot retrieve the previous service tag.
+    check(active.namespace);
+    delete settings.migrations;
     writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify(settings));
     const result = execute(
       join(env.RUNNER_TEMP, "cli/node_modules/.bin/wrangler"),
@@ -178,9 +167,7 @@ export async function publish(
         ids.length === 1 &&
         receipt &&
         receipt !== active.id &&
-        /^env\.HOUSEHOLD \(HouseholdV2\)\s+Durable Object/m.test(
-          result.stdout,
-        ) &&
+        /^env\.HOUSEHOLD \(Household\)\s+Durable Object/m.test(result.stdout) &&
         !/^env\.ASSETS\b/m.test(result.stdout),
     );
   } finally {
@@ -188,10 +175,7 @@ export async function publish(
   }
   check(equal(await workerMetadata(get, t, trust), worker));
   const deployed = await activeVersion(get, {}, receipt);
-  check(
-    deployed.tag === "v2" &&
-      (deployed.namespace !== active.namespace) === reset,
-  );
+  check(deployed.namespace === active.namespace);
   await login(worker.host, request);
 }
 if (import.meta.main) {

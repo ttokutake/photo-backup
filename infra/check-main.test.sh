@@ -3,7 +3,6 @@ set -euo pipefail
 # No credentials or network. Both executables are in-process shell fixtures.
 git() {
   case "$*" in
-    "cat-file commit HEAD") printf "parent %s\nparent %s\n\n" "$base" "$head" ;;
     "rev-parse HEAD") echo "$GITHUB_SHA" ;;
     "rev-parse --show-object-format") echo sha1 ;;
     *) return 1 ;;
@@ -40,13 +39,3 @@ for failure in js=skipped RUNNER_DEBUG=1 run_sha=other main=other builds=1 resul
 done
 GITHUB_EVENT_NAME=workflow_dispatch GITHUB_WORKFLOW_REF="$GITHUB_REPOSITORY/.github/workflows/access-audit.yml@$GITHUB_REF" bash infra/check-main.sh
 GITHUB_EVENT_NAME=schedule GITHUB_WORKFLOW_REF="$GITHUB_REPOSITORY/.github/workflows/access-audit.yml@$GITHUB_REF" bash infra/check-main.sh
-export base=50d7bf091adaf487fd799c1e4a02b9c39cce975c head=$(printf 'b%.0s' {1..40})
-export PHOTO_BACKUP_RESET_HEAD="$head"
-: > "$GITHUB_OUTPUT"
-bash infra/check-main.sh
-grep -qx "reset_head=$head" "$GITHUB_OUTPUT"
-for failure in head="$base" base="$head" PHOTO_BACKUP_RESET_HEAD=invalid; do
-  : > "$GITHUB_OUTPUT"
-  if env "$failure" bash infra/check-main.sh; then exit 1; fi
-  test ! -s "$GITHUB_OUTPUT"
-done
