@@ -306,7 +306,7 @@ function App() {
       <button type="button" id="retry" hidden={!error} onClick={refresh}>
         再読み込み
       </button>
-      {!page && loading && (
+      {!page && !error && loading && (
         <div id="loadingTiles" aria-hidden="true">
           <span />
           <span />
