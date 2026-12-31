@@ -3,6 +3,7 @@ set -euo pipefail
 # 認証情報も通信も使わない。両コマンドは同じシェルプロセス内で模擬する。
 git() {
   case "$*" in
+    "cat-file commit HEAD") printf "parent %s\nparent %s\n\n" "$base" "$head" ;;
     "rev-parse HEAD") echo "$GITHUB_SHA" ;;
     "rev-parse --show-object-format") echo sha1 ;;
     *) return 1 ;;
@@ -39,3 +40,14 @@ for failure in js=skipped RUNNER_DEBUG=1 run_sha=other main=other builds=1 resul
 done
 GITHUB_EVENT_NAME=workflow_dispatch GITHUB_WORKFLOW_REF="$GITHUB_REPOSITORY/.github/workflows/access-audit.yml@$GITHUB_REF" bash infra/check-main.sh
 GITHUB_EVENT_NAME=schedule GITHUB_WORKFLOW_REF="$GITHUB_REPOSITORY/.github/workflows/access-audit.yml@$GITHUB_REF" bash infra/check-main.sh
+
+export base=2e3f1976f4d0fadf50139facffcc4da8357a24ff head=$(printf 'b%.0s' {1..40})
+export PHOTO_BACKUP_CLEAR_TRIAL_HEAD="$head" GITHUB_ACTOR=ttokutake GITHUB_TRIGGERING_ACTOR=ttokutake
+: > "$GITHUB_OUTPUT"
+bash infra/check-main.sh
+grep -qx "trial_head=$head" "$GITHUB_OUTPUT"
+for failure in head="$base" base="$head" PHOTO_BACKUP_CLEAR_TRIAL_HEAD=bad PHOTO_BACKUP_MODE=publish PHOTO_BACKUP_RESET_HEAD="$head" GITHUB_RUN_ATTEMPT=2 GITHUB_ACTOR=other GITHUB_TRIGGERING_ACTOR=other; do
+  : > "$GITHUB_OUTPUT"
+  if env "$failure" bash infra/check-main.sh; then exit 1; fi
+  test ! -s "$GITHUB_OUTPUT"
+done
