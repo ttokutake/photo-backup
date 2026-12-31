@@ -191,30 +191,41 @@ function dashboard({ version, deployment }) {
   version.bindings.splice(2, 0, { name: "ASSETS", type: "assets" });
   version.assets = { config: {} };
 }
-function deploy({ version, deployment, secrets }) {
+function deploy({ version, deployment, secrets }, legacy = false) {
   version.id = crypto.randomUUID();
   deployment.versions = [{ version_id: version.id, percentage: 100 }];
   version.created_on = deployment.created_on = "2026-12-31T00:00:00Z";
   delete version.assets;
-  version.migration_tag = "v1";
+  version.migration_tag = legacy ? "v1" : "v2";
   version.bindings = [
     ...secrets.slice(0, 2),
     { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
     {
       name: "HOUSEHOLD",
       type: "durable_object_namespace",
-      class_name: "Household",
-      namespace_id: "a".repeat(32),
+      class_name: legacy ? "Household" : "HouseholdV2",
+      namespace_id: (legacy ? "a" : "b").repeat(32),
     },
   ];
   return {
     status: 0,
-    stdout: `env.HOUSEHOLD (Household) Durable Object\nCurrent Version ID: ${version.id}\n`,
+    stdout: `env.HOUSEHOLD (HouseholdV2) Durable Object\nCurrent Version ID: ${version.id}\n`,
   };
 }
-test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
+async function currentApp(ctx) {
   const state = setup(ctx);
-  dashboard(state);
+  const { env, audit, request } = state;
+  deploy(state);
+  env.PHOTO_BACKUP_PIN = (await audit(ownerAudit(env), request)).pin;
+  env.PHOTO_BACKUP_SQLITE_PIN = sqliteConfirmation(
+    env.PHOTO_BACKUP_PIN,
+    "b".repeat(32),
+  );
+  return state;
+}
+test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
+  const state = await currentApp(ctx);
+  state.calls.length = 0;
   const { env, app, dir, request, authorize, calls, publish } = state;
   await authorize();
   assert.equal(calls.length, 8);
@@ -299,7 +310,7 @@ test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
   }
 });
 test("stop before CLI on replay, incomplete settings, missing login or artifact mutation", async (ctx) => {
-  const { authorize, env, t, dir, request, publish } = setup(ctx);
+  const { authorize, env, t, dir, request, publish } = await currentApp(ctx);
   await authorize();
   let invoked = false;
   const execute = () => {
@@ -325,7 +336,7 @@ test("stop before CLI on replay, incomplete settings, missing login or artifact 
   assert.equal(invoked, false);
 });
 test("never treat successful CLI exit alone as a release", async (ctx) => {
-  const { authorize, env, request, publish } = setup(ctx);
+  const { authorize, env, request, publish } = await currentApp(ctx);
   await authorize();
   await assert.rejects(
     publish(env, () => ({ status: 0, stdout: "" }), request),
@@ -794,7 +805,7 @@ test("post-deploy verifies the receipt, traffic, both B2 secrets, members, DO an
       w.id = "e".repeat(32);
     },
   ]) {
-    const state = setup(ctx);
+    const state = await currentApp(ctx);
     await state.authorize();
     let ran = false;
     await assert.rejects(
@@ -1048,17 +1059,15 @@ test("the pinned legacy namespace must match on owner audit and protected push",
       url.endsWith("/api/media") ? new Response() : request(url, opt),
     ),
   );
-  deploy(state);
+  deploy(state, true);
   assert.deepEqual(await audit(pinned, request), {});
 });
 test("existing app deployments omit migrations and require the same namespace before and after", async (ctx) => {
   for (const change of ["none", "before", "after"]) {
-    const state = setup(ctx);
-    const { env, request, audit, authorize, version, dir, publish } = state;
-    deploy(state);
-    env.PHOTO_BACKUP_PIN = (await audit(ownerAudit(env), request)).pin;
+    const state = await currentApp(ctx);
+    const { env, request, authorize, version, dir, publish } = state;
     await authorize();
-    if (change === "before") version.bindings[3].namespace_id = "b".repeat(32);
+    if (change === "before") version.bindings[3].namespace_id = "c".repeat(32);
     let ran = false;
     const task = publish(
       env,
@@ -1068,7 +1077,7 @@ test("existing app deployments omit migrations and require the same namespace be
         ran = true;
         const receipt = deploy(state);
         if (change === "after")
-          version.bindings[3].namespace_id = "b".repeat(32);
+          version.bindings[3].namespace_id = "c".repeat(32);
         return receipt;
       },
       request,
@@ -1152,5 +1161,60 @@ test("missing B2 inheritance or invalid member input prevents Wrangler invocatio
       ),
     );
     assert.equal(ran, false);
+  }
+});
+
+test("only an approved v1 app can delete Household once and create a fresh SQLite namespace", async (ctx) => {
+  for (const change of [
+    "none",
+    "missing",
+    "changed",
+    "placeholder",
+    "same",
+    "legacy",
+    "stale",
+  ]) {
+    const state = change === "stale" ? await currentApp(ctx) : setup(ctx);
+    const { env, request, publish, authorize, dir, version, audit } = state;
+    if (change === "placeholder") dashboard(state);
+    else if (change !== "stale") deploy(state, true);
+    if (change !== "missing") env.RESET_HEAD = "d".repeat(40);
+    await authorize();
+    if (change === "changed") env.RESET_HEAD = "c".repeat(40);
+    let ran = false;
+    const task = publish(
+      env,
+      () => {
+        ran = true;
+        const config = JSON.parse(readFileSync(join(dir, "wrangler.jsonc")));
+        assert.deepEqual(config.migrations, [
+          { tag: "v1", new_sqlite_classes: ["Household"] },
+          {
+            tag: "v2",
+            deleted_classes: ["Household"],
+            new_sqlite_classes: ["HouseholdV2"],
+          },
+        ]);
+        assert.deepEqual(config.durable_objects.bindings, [
+          { name: "HOUSEHOLD", class_name: "HouseholdV2" },
+        ]);
+        const receipt = deploy(state, change === "legacy");
+        if (change === "same")
+          version.bindings[3].namespace_id = "a".repeat(32);
+        return receipt;
+      },
+      request,
+    );
+    if (change === "none") {
+      await task;
+      await assert.rejects(audit(env, request), { code: "PIN" });
+      const { pin } = await audit(ownerAudit(env), request);
+      env.PHOTO_BACKUP_PIN = pin;
+      await assert.rejects(audit(env, request), { code: "SQLITE_PIN" });
+      env.PHOTO_BACKUP_SQLITE_PIN = sqliteConfirmation(pin, "b".repeat(32));
+      delete env.RESET_HEAD;
+      await authorize();
+    } else await assert.rejects(task);
+    assert.equal(ran, ["none", "same", "legacy"].includes(change));
   }
 });

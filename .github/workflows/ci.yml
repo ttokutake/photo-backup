@@ -162,11 +162,13 @@ jobs:
         id: current
         env:
           GH_TOKEN: ${{ github.token }}
+          PHOTO_BACKUP_RESET_HEAD: ${{ vars.PHOTO_BACKUP_RESET_HEAD }}
         run: bash infra/check-main.sh
       - id: inspect
         env:
           PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
           TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
+          RESET_HEAD: ${{ steps.current.outputs.reset_head }}
           MANIFEST: ${{ needs.verify.outputs.manifest }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
@@ -203,6 +205,7 @@ jobs:
           TIME: ${{ needs.audit.outputs.time }}
           SCOPE: ${{ needs.audit.outputs.scope }}
           TRUSTED_MAIN: ${{ steps.current.outputs.sha }}
+          RESET_HEAD: ${{ steps.current.outputs.reset_head }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           PHOTO_BACKUP_TARGET: ${{ secrets.PHOTO_BACKUP_TARGET }}
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
