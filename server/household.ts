@@ -403,13 +403,20 @@ export class Household extends DurableObject<Bindings> {
     } else if (thumb.byteLength) {
       state.thumbnail = thumb.byteLength;
       if (!save()) return empty(409);
+      const verifiedHash = await hash(thumb);
       const saved = await s3(this.env, preview, {
+        verifiedHash,
         method: "PUT",
         body: thumb,
         identity,
       });
       if (saved.status !== 200) return empty(502);
       data.thumbnailBytes = thumb.byteLength;
+      // 確定した縮小画像の実バイトと項目 ID で版を固定する。応答喪失後の
+      // HEAD 照合だけでは再送された画像と同じと限らないため版を付けない。
+      data.thumbnailVersion = await hash(
+        new TextEncoder().encode(`${id}:${verifiedHash}`).buffer,
+      );
     }
     const committed = this.sql.exec(
       "UPDATE media SET ready=1,reserved=?,data=?,pending=NULL WHERE id=?",

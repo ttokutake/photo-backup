@@ -94,7 +94,10 @@ export default {async fetch(req,env){
  const OBJECTS={fetch(...args){reads++;return env.OBJECTS.fetch(...args)}}
  const SHARE_EPOCH=${test ? 'req.headers.get("x-test-epoch") ?? "initial"' : '"initial"'}
  const result=await worker.fetch(req,{...env,SHARE_EPOCH,OBJECTS,AUD:"dev",ACCESS_ALLOWED_EMAILS_JSON:JSON.stringify(emails),HOUSEHOLD},{access})
- if(${test} && result.headers.has("ETag"))await env.SHELL_LOG.fetch("https://local.invalid/",{method:"POST",body:result.status===304?"304":String((await result.clone().arrayBuffer()).byteLength)})
+ if(${test} && result.headers.has("ETag")){
+  const media=new URL(req.url).pathname.startsWith("/api/")
+  if(!media || result.status===304)await env.SHELL_LOG.fetch("https://local.invalid/",{method:"POST",body:media?"thumb304":result.status===304?"304":String((await result.clone().arrayBuffer()).byteLength)})
+ }
  result.headers.set("X-Mock-Reads",String(reads))
  return result
 }}`;

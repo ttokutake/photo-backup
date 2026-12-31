@@ -22,6 +22,7 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
   await page.goto("/");
   const open = page.waitForEvent("filechooser");
   await page.locator("#pick").click();
+  await page.locator("#pickFiles").click();
   await (await open).setFiles([
     "tests/fixtures/night.jpg",
     "tests/fixtures/dune.mp4",

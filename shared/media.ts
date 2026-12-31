@@ -6,4 +6,5 @@ export type Media = {
   shared: boolean;
   mine: boolean;
   preview: boolean;
+  thumbnailVersion?: string;
 };

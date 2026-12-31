@@ -17,6 +17,14 @@ function reply(status: number) {
   return new Response(null, { status });
 }
 
+const revalidate = "private, no-cache, must-revalidate";
+function matches(request: Request, etag: string) {
+  return request.headers
+    .get("If-None-Match")
+    ?.split(",")
+    .some((tag) => tag.trim().replace(/^W\//, "") === etag.replace(/^W\//, ""));
+}
+
 function shell(request: Request, url: URL) {
   const file = assets.get(url.pathname);
   if (!file || url.search) return reply(404);
@@ -25,17 +33,11 @@ function shell(request: Request, url: URL) {
   const headers = {
     "Content-Type": file.type,
     ETag: file.etag,
-    "Cache-Control": "private, no-cache, must-revalidate",
+    "Cache-Control": revalidate,
   };
-  const match = request.headers.get("If-None-Match");
   if (
-    match
-      ?.split(",")
-      .some(
-        (tag) =>
-          tag.trim() === "*" ||
-          tag.trim().replace(/^W\//, "") === file.etag.slice(2),
-      )
+    request.headers.get("If-None-Match")?.trim() === "*" ||
+    matches(request, file.etag)
   )
     return new Response(null, { status: 304, headers });
   const body =
@@ -152,6 +154,40 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
   });
   if (range !== null)
     headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
+  // 確定後は上書きしない。再登録は新しい UUID になる。認可済みの目録を
+  // 照合した後、通常の縮小画像だけ端末の保存分を使えるようにする。
+  const version = item.thumbnailVersion;
+  if (
+    thumb &&
+    url.searchParams.has("v") &&
+    url.searchParams.get("v") !== version
+  )
+    return reply(404);
+  if (
+    thumb &&
+    range === null &&
+    version &&
+    /^[a-f0-9]{64}$/.test(version) &&
+    item.id === match[1]
+  ) {
+    const etag =
+      'W/"' +
+      (await digest([
+        "thumb-v2",
+        stub.id.toString(),
+        slot,
+        subject,
+        item.id,
+        version,
+        String(size),
+      ])) +
+      '"';
+    const cache = { ETag: etag, "Cache-Control": revalidate };
+    if (matches(request, etag))
+      return new Response(null, { status: 304, headers: cache });
+    headers.set("ETag", etag);
+    headers.set("Cache-Control", revalidate);
+  }
   const title = item.title;
   const safeName =
     title.toLowerCase().endsWith(`.${formats[mime]}`) ||
@@ -186,7 +222,7 @@ export default {
     const response = new Response(result.body, result);
     if (
       !response.headers.has("ETag") ||
-      new URL(request.url).pathname.startsWith("/api/")
+      response.headers.get("Cache-Control") !== revalidate
     )
       response.headers.set("Cache-Control", "private, no-store");
     response.headers.set("Cross-Origin-Resource-Policy", "same-origin");

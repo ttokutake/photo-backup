@@ -113,3 +113,78 @@ it("rejects incomplete production configuration before assets or reservations", 
   expect(getByName.mock.calls.at(-1)).not.toEqual([catalog]);
   expect(JSON.stringify(getByName.mock.calls)).not.toContain("@");
 });
+
+it("invalidates old thumbnail URLs and validators even with the same owner, ID, original and length", async () => {
+  const id = crypto.randomUUID();
+  const identity = `${id}-${"a".repeat(64)}`;
+  const email = ["a", "example.invalid"].join("@");
+  const user_uuid = crypto.randomUUID();
+  const ctx = {
+    access: { aud: "dev", getIdentity: async () => ({ email, user_uuid }) },
+  } as unknown as ExecutionContext;
+  const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+  let bytes = "first";
+  const version = () => digest(`${id}:${digest(bytes)}`);
+  let legacy = false;
+  const storage = vi.fn(
+    async () =>
+      new Response(bytes, {
+        headers: {
+          "Content-Length": String(bytes.length),
+          "x-amz-meta-identity": identity,
+        },
+      }),
+  );
+  const env = {
+    AUD: "dev",
+    ACCESS_ALLOWED_EMAILS_JSON: JSON.stringify([
+      email,
+      email.replace(/^a/, "b"),
+    ]),
+    B2_REGION: "us-west-004",
+    B2_BUCKET: "example",
+    B2_KEY_ID: crypto.randomUUID(),
+    B2_APPLICATION_KEY: crypto.randomUUID(),
+    OBJECTS: { fetch: storage },
+    HOUSEHOLD: {
+      getByName: () => ({
+        id: "c".repeat(64),
+        fetch: async () =>
+          Response.json({
+            id,
+            identity,
+            title: "item.jpg",
+            thumbnailBytes: bytes.length,
+            thumbnailVersion: legacy ? undefined : version(),
+          }),
+      }),
+    },
+  } as unknown as Parameters<typeof worker.fetch>[1];
+  const get = (v: string, tag = "") =>
+    worker.fetch(
+      new Request(
+        `http://127.0.0.1/api/media/${id}/thumb${v ? `?v=${v}` : ""}`,
+        { headers: { "If-None-Match": tag } },
+      ),
+      env,
+      ctx,
+    );
+  const old = version();
+  const first = await get(old);
+  expect(await first.text()).toBe(bytes);
+  const tag = first.headers.get("etag");
+  if (!tag) throw Error();
+  expect((await get(old, tag)).status).toBe(304);
+  bytes = "other";
+  expect((await get(old, tag)).status).toBe(404);
+  expect(storage).toHaveBeenCalledTimes(1);
+  const next = await get(version(), tag);
+  expect(next.status).toBe(200);
+  expect(next.headers.get("etag")).not.toBe(tag);
+  expect(await next.text()).toBe(bytes);
+  legacy = true;
+  const unknown = await get("", tag);
+  expect(unknown.status).toBe(200);
+  expect(unknown.headers.get("etag")).toBeNull();
+  expect(unknown.headers.get("cache-control")).toBe("private, no-store");
+});

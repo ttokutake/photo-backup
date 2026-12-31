@@ -118,13 +118,17 @@ function Viewer({
     </dialog>
   );
 }
-function Thumbnail({ id }: { id: string }) {
+function Thumbnail({
+  id,
+  thumbnailVersion,
+}: Pick<Media, "id" | "thumbnailVersion">) {
   const [error, fail] = useState(false);
   return (
     <img
       alt={error ? "プレビューなし" : ""}
+      draggable={false}
       loading="lazy"
-      src={`/api/media/${id}/thumb`}
+      src={`/api/media/${id}/thumb${thumbnailVersion ? `?v=${thumbnailVersion}` : ""}`}
       onError={() => fail(true)}
     />
   );
@@ -146,6 +150,22 @@ function App() {
   const [preview, show] = useState<Preview>();
   const backup = useRef<Backup>(null);
   const pending = useRef<AbortController | null>(null);
+  const press = useRef({ timer: 0, x: 0, y: 0, ignore: false });
+  useLayoutEffect(() => {
+    const cancel = () => {
+      clearTimeout(press.current.timer);
+      press.current.ignore = true;
+    };
+    window.addEventListener("scroll", cancel);
+    window.addEventListener("blur", cancel);
+    document.addEventListener("visibilitychange", cancel);
+    return () => {
+      cancel();
+      window.removeEventListener("scroll", cancel);
+      window.removeEventListener("blur", cancel);
+      document.removeEventListener("visibilitychange", cancel);
+    };
+  }, []);
   const clear = useCallback((preserve = false) => {
     pending.current?.abort();
     backup.current?.clear(preserve);
@@ -232,22 +252,11 @@ function App() {
   );
   const visible = new Set(shown.map((item) => item.id));
   const refresh = () => void load();
-  function open(item: Media) {
-    if (!chosen) return show({ group: shown, index: shown.indexOf(item) });
+  function toggle(item: Media) {
     const next = new Set(chosen);
     if (!next.delete(item.id)) next.add(item.id);
-    choose(next);
+    choose(next.size ? next : undefined);
   }
-  const select = (
-    <button
-      type="button"
-      id="select"
-      disabled={!shown.length}
-      onClick={() => choose(chosen ? undefined : new Set())}
-    >
-      {chosen ? "キャンセル" : "選択"}
-    </button>
-  );
   return (
     <Backup
       ref={backup}
@@ -255,9 +264,11 @@ function App() {
       member={page?.member ?? ""}
       local={page?.local ?? false}
       refresh={refresh}
-      select={select}
     >
       <div className="toolbar" id="selection" hidden={!chosen}>
+        <button type="button" onClick={() => choose(undefined)}>
+          選択終了
+        </button>
         <output>{chosen?.size ?? 0}件選択中</output>
         <button
           type="button"
@@ -298,6 +309,16 @@ function App() {
       <button type="button" id="retry" hidden={!error} onClick={refresh}>
         再読み込み
       </button>
+      {!page && !error && loading && (
+        <div id="loadingTiles" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+          <span />
+          <span />
+          <span />
+        </div>
+      )}
       <div id="gallery">
         {Object.entries(Object.groupBy(items, (item) => item.date)).map(
           ([date, group]) => (
@@ -318,9 +339,51 @@ function App() {
                   data-id={item.id}
                   hidden={!visible.has(item.id)}
                   aria-pressed={chosen?.has(item.id)}
-                  onClick={() => open(item)}
+                  title="長押しまたは Shift + Enter で選択"
+                  aria-keyshortcuts="Shift+Enter"
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    const p = press.current;
+                    clearTimeout(p.timer);
+                    p.ignore = !e.isPrimary || e.button !== 0;
+                    if (p.ignore) return;
+                    p.x = e.clientX;
+                    p.y = e.clientY;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    p.timer = window.setTimeout(() => {
+                      p.ignore = true;
+                      toggle(item);
+                    }, 500);
+                  }}
+                  onPointerMove={(e) => {
+                    const p = press.current;
+                    if (
+                      e.currentTarget.hasPointerCapture(e.pointerId) &&
+                      Math.hypot(e.clientX - p.x, e.clientY - p.y) > 10
+                    ) {
+                      clearTimeout(p.timer);
+                      p.ignore = true;
+                    }
+                  }}
+                  onPointerCancel={() => {
+                    clearTimeout(press.current.timer);
+                    press.current.ignore = true;
+                  }}
+                  onPointerUp={() => clearTimeout(press.current.timer)}
+                  onClick={(e) => {
+                    // 長押しやスワイプ直後の合成クリックでは閲覧も選択も行わない。
+                    if (e.detail && press.current.ignore) return;
+                    if (chosen || e.shiftKey) toggle(item);
+                    else show({ group: shown, index: shown.indexOf(item) });
+                  }}
                 >
-                  {item.preview && <Thumbnail id={item.id} />}
+                  {item.preview && (
+                    <Thumbnail
+                      key={item.thumbnailVersion}
+                      id={item.id}
+                      thumbnailVersion={item.thumbnailVersion}
+                    />
+                  )}
                   <span>
                     {item.kind === "video" ? "▶ " : ""}
                     {item.title}
