@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { auditFailureCode, hash, audit as inspect } from "./access.mjs";
-import { manifest, publish as release } from "./release.mjs";
+import { manifest, publish as release, releaseCode } from "./release.mjs";
 
 function setup(ctx) {
   const temp = mkdtempSync(join(tmpdir(), "release-"));
@@ -1152,5 +1152,83 @@ test("missing B2 inheritance or invalid member input prevents Wrangler invocatio
       ),
     );
     assert.equal(ran, false);
+  }
+});
+
+test("only fixed diagnostics escape CLI failures and uncertain receipts", async (ctx) => {
+  const secret = crypto.randomUUID();
+  assert.equal(releaseCode(new Error(secret)), "INTERNAL");
+  for (const [result, code] of [
+    [
+      {
+        status: 1,
+        stderr: `/workers/scripts/photo-backup/versions) failed. ${secret} [code: 10021]`,
+      },
+      "CLI_VERSION_API_10021",
+    ],
+    [
+      {
+        status: 1,
+        stderr: `/workers/scripts/photo-backup/deployments) failed. HTTP 403 ${secret}`,
+      },
+      "CLI_DEPLOYMENT_HTTP_403",
+    ],
+    [{ status: 1, stderr: `HTTP 4031 ${secret}` }, "CLI_EXIT"],
+    [{ status: 1, stderr: `${secret} [code: 10079]` }, "CLI_EXIT_API_10079"],
+    [{ status: 1, stdout: `${secret} [code: 10057]` }, "CLI_EXIT_API_10057"],
+    [{ status: 1, stderr: `${secret} [code: 123456789]` }, "CLI_EXIT"],
+    [
+      { error: Object.assign(new Error(secret), { code: "ETIMEDOUT" }) },
+      "CLI_TIMEOUT",
+    ],
+    [{ status: 0, stdout: secret }, "CLI_RECEIPT"],
+    [{ status: 0, stdout: `Current Version ID: ${secret}` }, "CLI_BINDINGS"],
+  ]) {
+    const state = setup(ctx);
+    await state.authorize();
+    let calls = 0;
+    await assert.rejects(
+      state.publish(
+        state.env,
+        () => {
+          calls++;
+          return result;
+        },
+        state.request,
+      ),
+      (error) => releaseCode(error) === code && !error.stack.includes(secret),
+    );
+    assert.equal(calls, 1);
+    assert.equal(state.calls.length, 14);
+  }
+});
+
+test("fail closed before and after CLI without leaking provider responses", async (ctx) => {
+  for (const [status, code] of [
+    [403, "PRE_WORKER_HTTP_403"],
+    [599, "PRE_WORKER_HTTP"],
+    [503, "POST_WORKER_HTTP_503"],
+    [0, "PRE_WORKER_NETWORK"],
+  ]) {
+    const state = setup(ctx);
+    await state.authorize();
+    let executions = 0;
+    const secret = crypto.randomUUID();
+    await assert.rejects(
+      state.publish(
+        state.env,
+        () => {
+          executions++;
+          return deploy(state);
+        },
+        async (...args) => {
+          if (status === 503 && !executions) return state.request(...args);
+          if (!status) throw Error(secret);
+          return new Response(secret, { status });
+        },
+      ),
+      (error) => releaseCode(error) === code && !error.stack.includes(secret),
+    );
+    assert.equal(executions, status === 503 ? 1 : 0);
   }
 });
