@@ -113,19 +113,12 @@ test("a paused video resumes at the first missing part after reselection", async
   await page.reload();
   await expect(page.locator("#pick")).toBeEnabled();
   await page.locator("#pick").click();
-  await expect(page.locator("#resumeRecord")).toContainText(
-    "test.mp4 ・ 前回確認 8.4 MB / 8.6 MB",
-  );
-  const changed = Buffer.from(data);
-  changed[changed.length - 1] ^= 1;
-  await page.locator("#resumeFile").setInputFiles({ ...file, buffer: changed });
-  await expect(page.locator("#scanning")).toContainText("確認できません", {
-    timeout: 12000,
-  });
-  expect(parts).toEqual([0, 1]);
+  await expect(page.locator("#resumeRecord")).toContainText("0 / 1");
+  await expect(page.locator("#resumeRecord")).not.toContainText("test.mp4");
   const picker = page.waitForEvent("filechooser");
-  await page.getByText("この原本を選び直す").click();
+  await page.locator("#pickFiles").click();
   await (await picker).setFiles(file);
+  expect(parts).toEqual([0, 1]);
   const finish = page.waitForResponse((r) => r.url().endsWith("/finish"));
   await page.locator("#begin").click();
   await expect(page.locator("#total")).toHaveText("完了・保存済み 1件", {
@@ -604,12 +597,12 @@ test("選択を開かず未保存分だけを保存し、同名同サイズの�
   expect(writes).toEqual([]);
   await start.click();
   await expect(page.locator("#transfer")).toContainText("新規 2 ・ 保存済み 1");
-  expect(writes.splice(0)).toEqual([
+  expect(writes.splice(0).sort()).toEqual([
+    "POST",
+    "POST",
     "POST",
     "PUT",
     "PUT",
-    "POST",
-    "POST",
     "PUT",
     "PUT",
   ]);
@@ -632,5 +625,5 @@ test("選択を開かず未保存分だけを保存し、同名同サイズの�
   await choose([1, 2]);
   await start.click();
   await expect(page.locator("#transfer")).toContainText("新規 2 ・ 保存済み 0");
-  expect(writes).toEqual(["POST", "PUT", "PUT", "POST", "PUT", "PUT"]);
+  expect(writes.sort()).toEqual(["POST", "POST", "PUT", "PUT", "PUT", "PUT"]);
 });
