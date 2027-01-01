@@ -1,3 +1,4 @@
+export const shareBatchSize = 48;
 export type Media = {
   id: string;
   title: string;

@@ -7,6 +7,7 @@ import {
   maxThumb,
   type Receipt,
 } from "../shared/backup";
+import { shareBatchSize } from "../shared/media";
 import { contentId, fits, matchesHeader, valid } from "./backup";
 import { bind, calendarKey, initialize } from "./db/schema";
 import { describeMedia, type Entry } from "./library";
@@ -257,6 +258,40 @@ export class Household extends DurableObject<Bindings> {
       } finally {
         this.busy.delete(id);
       }
+    }
+    if (path === "/api/shares" && req.method === "PUT") {
+      if (!epoch || !req.headers.has("X-Photo-Generation")) return empty(409);
+      if (!sized(req, 4096)) return empty(413);
+      const ids = await req.json<unknown>().catch(() => null);
+      if (
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > shareBatchSize ||
+        ids.some(
+          (id) => typeof id !== "string" || !/^[a-z0-9-]{1,40}$/.test(id),
+        ) ||
+        new Set(ids).size !== ids.length
+      )
+        return empty(400);
+      if (ids.some((id) => this.busy.has(id))) return empty(404);
+      // 初期化や削除との競合時に一部だけ共有しないよう、同じ文で全件を確認する。
+      const result = this.sql.exec(
+        `WITH targets AS (
+          SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?))
+          AND owner=? AND ready=1 AND pending IS NULL
+        )
+        UPDATE media SET recipient=? WHERE id IN (SELECT id FROM targets)
+          AND (SELECT count(*) FROM targets)=?
+          AND EXISTS (SELECT 1 FROM identities WHERE slot=? AND stamp=?)
+        RETURNING id`,
+        JSON.stringify(ids),
+        owner,
+        `${epoch}:${owner === "a" ? "b" : "a"}`,
+        ids.length,
+        owner,
+        stamp,
+      );
+      return empty(result.toArray().length === ids.length ? 204 : 404);
     }
     const share = /^\/api\/media\/([a-z0-9-]+)\/share$/.exec(path);
     if (share && (req.method === "PUT" || req.method === "DELETE")) {
