@@ -638,7 +638,9 @@ function App() {
         {error
           ? "一覧を取得できません。ログイン状態と接続を確認してください。"
           : !page
-            ? "読み込み中…"
+            ? navigator.onLine
+              ? "読み込み中…"
+              : "接続が戻るまで待っています…"
             : shown.length
               ? ""
               : items.length || period

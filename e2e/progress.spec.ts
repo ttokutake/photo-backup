@@ -202,7 +202,7 @@ async function holdReceipt(page: Page) {
   await ready.promise;
   return gate.resolve;
 }
-test("hidden transfer finishes without private UI or background list requests", async ({
+test("非表示中は写真を隠し、一覧の追加取得なしで転送を完了する", async ({
   page,
 }) => {
   await setup(page);
@@ -229,7 +229,7 @@ test("hidden transfer finishes without private UI or background list requests", 
   expect(writes).toEqual(["uploads", "0", "finish"]);
 });
 for (const scenario of ["b", "expired", "catalog", "same"])
-  test(`resume checks session before next part: ${scenario}`, async ({
+  test(`復帰時は次の区間の前にセッションを確認する： ${scenario}`, async ({
     page,
   }) => {
     await setup(page);
@@ -273,7 +273,7 @@ for (const scenario of ["b", "expired", "catalog", "same"])
       expect(writes).toEqual([]);
     }
   });
-test("hidden reservation from before reset cannot write to the new generation", async ({
+test("初期化前の非表示中の予約を新しい本人登録に反映しない", async ({
   page,
   baseURL,
 }) => {
@@ -296,7 +296,7 @@ test("hidden reservation from before reset cannot write to the new generation", 
     page.locator("#transfer,section img,#candidates label"),
   ).toHaveCount(0);
 });
-test("hidden offline interruption resumes from confirmed part after foreground authentication", async ({
+test("非表示中に切断したら復帰認証後に未確認区間から再開する", async ({
   page,
 }) => {
   await setup(page);
@@ -331,7 +331,7 @@ test("hidden offline interruption resumes from confirmed part after foreground a
   expect(parts).toEqual(["0", "1", "1", "finish"]);
 });
 for (const mode of ["wifi", "manual"])
-  test(`return respects pause: ${mode}`, async ({ page }) => {
+  test(`復帰時も停止を維持する： ${mode}`, async ({ page }) => {
     await setup(page, "wifi");
     if (mode === "wifi") await enableWifi(page);
     let writes = 0;
