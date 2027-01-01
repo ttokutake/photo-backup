@@ -618,3 +618,14 @@
     background: var(--soft);
   }
 }
+@layer gallery {
+  #metadata button.remove,
+  #selection button.remove {
+    color: #9c1f35;
+    background: #ffe4ea;
+  }
+  #gallery button span {
+    color: var(--ink);
+    font-size: 12px;
+  }
+}

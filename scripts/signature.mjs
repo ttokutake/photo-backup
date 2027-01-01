@@ -17,7 +17,14 @@ export async function verified(request) {
     payload !== h.get("x-amz-content-sha256") ||
     !date ||
     url.host !== "mock.invalid" ||
-    !url.pathname.startsWith("/local-fixtures/photo-backup/v1/")
+    !(
+      url.pathname.startsWith("/local-fixtures/photo-backup/v1/") ||
+      (url.pathname === "/local-fixtures/" &&
+        url.searchParams.has("versions") &&
+        /^photo-backup\/v1\/[0-9a-f-]{36}$/.test(
+          url.searchParams.get("prefix"),
+        ))
+    )
   )
     return false;
   const keys = [

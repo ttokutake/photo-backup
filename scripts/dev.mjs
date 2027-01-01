@@ -24,16 +24,22 @@ const directory = test ? mkdtempSync(".wrangler/test-") : ".wrangler/s3";
 const saved = storage(`${directory}/objects`);
 async function object(request) {
   if (!(await verified(request))) return new Response(null, { status: 403 });
-  const file = new URL(request.url).pathname.split("/").pop();
+  const url = new URL(request.url);
+  const file =
+    url.pathname.split("/").pop() ||
+    url.searchParams.get("prefix")?.split("/").pop();
+  if (!file || !/^[a-z0-9-]+(?:\.[a-z0-9]+)?$/.test(file))
+    return new Response(null, { status: 400 });
   if (!files.has(file)) {
     if (!test) return saved(request);
     const path = `.seed/${file}`;
     const fault = existsSync(`${path}.fault`)
       ? readFileSync(`${path}.fault`, "utf8")
       : "";
-    const op =
-      request.method === "GET" &&
-      new URL(request.url).searchParams.has("uploadId")
+    const op = url.searchParams.has("versions")
+      ? "versions"
+      : request.method === "GET" &&
+          new URL(request.url).searchParams.has("uploadId")
         ? "list"
         : request.method === "POST"
           ? new URL(request.url).searchParams.has("uploadId")
@@ -41,8 +47,17 @@ async function object(request) {
             : "create"
           : request.method;
     appendFileSync(`${path}.trace`, `${op}\n`);
+    if (fault === "hold-versions" && op === "versions") {
+      for (
+        let n = 0;
+        n < 200 && readFileSync(`${path}.fault`, "utf8") === fault;
+        n++
+      )
+        await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     if (fault === "reject" && op === "complete")
       return new Response("<Error><Code>InvalidPart</Code></Error>");
+    if (fault === `forbid-${op}`) return new Response(null, { status: 403 });
     const result = await saved(request);
     if (fault === `lost-${op}`) return new Response(null, { status: 503 });
     if (fault === "wrong" && op === "HEAD")

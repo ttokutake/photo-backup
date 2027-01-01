@@ -1,5 +1,5 @@
 import { block, hash, maxFile } from "../shared/backup";
-import { storage } from "./config";
+import { storage, uuid } from "./config";
 
 export type StorageEnv = {
   B2_BUCKET: string;
@@ -26,6 +26,8 @@ async function sign(key: BufferSource, value: string) {
 type Operation = {
   method: "GET" | "HEAD" | "PUT" | "POST" | "DELETE";
   uploadId?: string;
+  versions?: boolean;
+  versionId?: string;
   part?: number;
   marker?: number;
   range?: string;
@@ -55,7 +57,15 @@ export async function s3(env: StorageEnv, file: string, op: Operation) {
   )
     throw Error("invalid storage configuration");
   const { method, uploadId, part, body } = op;
-  if (method === "DELETE" && !uploadId) throw Error("missing multipart id");
+  if (op.versions && (method !== "GET" || uploadId))
+    throw Error("invalid listing");
+  if (
+    op.versionId !== undefined &&
+    (method !== "DELETE" || uploadId || !validVersion(op.versionId))
+  )
+    throw Error("invalid version");
+  if (method === "DELETE" && !uploadId && !op.versionId)
+    throw Error("missing multipart id");
   if (
     part !== undefined &&
     (!uploadId || !Number.isInteger(part) || part < 1 || part > 10000)
@@ -71,16 +81,21 @@ export async function s3(env: StorageEnv, file: string, op: Operation) {
       marker >= Math.ceil(maxFile / block))
   )
     throw Error("invalid marker");
-  const query =
-    marker !== undefined
-      ? `max-parts=1000&${marker ? `part-number-marker=${marker}&` : ""}uploadId=${encode(uploadId as string)}`
-      : uploadId
-        ? `${part ? `partNumber=${part}&` : ""}uploadId=${encode(uploadId)}`
-        : method === "POST"
-          ? "uploads="
-          : "";
+  const query = op.versions
+    ? `max-keys=12&prefix=${encode(`photo-backup/v1/${file.split(".")[0]}`)}&versions=`
+    : op.versionId
+      ? `versionId=${encode(op.versionId)}`
+      : marker !== undefined
+        ? `max-parts=1000&${marker ? `part-number-marker=${marker}&` : ""}uploadId=${encode(uploadId as string)}`
+        : uploadId
+          ? `${part ? `partNumber=${part}&` : ""}uploadId=${encode(uploadId)}`
+          : method === "POST"
+            ? "uploads="
+            : "";
   const host = env.OBJECTS ? "mock.invalid" : `s3.${region}.backblazeb2.com`;
-  const path = `/${bucket}/photo-backup/v1/${file}`;
+  const path = op.versions
+    ? `/${bucket}/`
+    : `/${bucket}/photo-backup/v1/${file}`;
   const date = new Date().toISOString().replace(/[-:]|\.\d{3}/g, "");
   const day = date.slice(0, 8);
   const payload =
@@ -219,4 +234,53 @@ export async function checkParts(
     marker = seen;
   }
   throw Error("too many pages");
+}
+
+// 目録の UUID だけで対象を絞り、完全一致する原本と縮小画像だけを扱う。
+function validVersion(id: string) {
+  return id !== "null" && /^[a-zA-Z0-9_.+=/-]{1,512}$/.test(id);
+}
+
+export async function versions(env: StorageEnv, file: string) {
+  const id = file.split(".")[0];
+  if (!uuid.test(id)) throw Error("invalid media");
+  const response = await s3(env, file, { method: "GET", versions: true });
+  if (response.status === 403) return null;
+  if (response.status !== 200) throw Error("version listing failed");
+  const xml = (await response.text()).trim();
+  const prefix = `photo-backup/v1/${id}`;
+  const truncated = field(xml, "IsTruncated");
+  if (
+    !/^(?:<\?xml[^>]*>\s*)?<ListVersionsResult(?:\s[^>]*)?>/.test(xml) ||
+    !xml.endsWith("</ListVersionsResult>") ||
+    field(xml, "Name") !== env.B2_BUCKET ||
+    (xml.includes("<Prefix") && field(xml, "Prefix") !== prefix) ||
+    !["true", "false"].includes(truncated)
+  )
+    throw Error("invalid version list");
+  const found: { file: string; versionId: string }[] = [];
+  const remaining = xml.replace(
+    /<(Version|DeleteMarker)>(.*?)<\/\1>/gs,
+    (_, tag: string, body: string) => {
+      const key = field(body, "Key");
+      const versionId = field(body, "VersionId");
+      if (
+        (key !== `photo-backup/v1/${file}` && key !== `${prefix}-thumb.jpg`) ||
+        !validVersion(versionId) ||
+        (tag === "Version" && !body.includes("<Size>"))
+      )
+        throw Error("unexpected version");
+      found.push({ file: key.slice("photo-backup/v1/".length), versionId });
+      return "";
+    },
+  );
+  if (
+    /<\/?(?:Version|DeleteMarker|Key|VersionId|CommonPrefixes)\b/.test(
+      remaining,
+    ) ||
+    found.length > 12 ||
+    (!found.length && truncated === "true")
+  )
+    throw Error("incomplete version list");
+  return found;
 }

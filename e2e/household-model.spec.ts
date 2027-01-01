@@ -32,7 +32,7 @@ test("Quint household trace matches the Worker at the shared capacity boundary",
     readFileSync(info.outputPath("boundaryTest.json"), "utf8"),
     (_, v) => (v?.["#bigint"] === undefined ? v : Number(v["#bigint"])),
   );
-  expect(states.at(-1)).toMatchObject({ a: 4, b: 3 });
+  expect(states.at(-1)).toMatchObject({ a: 1, b: 3 });
   const space = randomUUID();
   const headers = (user: Member) => ({
     "x-test-space": space,
@@ -82,6 +82,11 @@ test("Quint household trace matches the Worker at the shared capacity boundary",
         expect(receipt.complete).toBe(state[member] >= 3);
         ids[member] = receipt.id;
       }
+    } else if (op === "remove") {
+      const response = await request.delete(`/api/media/${id}`, {
+        headers: headers(member),
+      });
+      expect(response.status()).toBe(status);
     } else if (op === "share" || op === "revoke" || op === "foreign") {
       const response = await request.fetch(`/api/media/${id}/share`, {
         headers: headers(op === "foreign" ? other : member),
@@ -121,5 +126,6 @@ test("Quint household trace matches the Worker at the shared capacity boundary",
         else expect(body.headers()["x-mock-reads"]).toBe("0");
       }
     }
+    if (op === "remove" && status === 204) delete ids[member];
   }
 });

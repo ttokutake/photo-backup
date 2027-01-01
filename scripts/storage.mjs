@@ -33,12 +33,35 @@ export function storage(directory) {
   mkdirSync(directory, { recursive: true });
   return async (request) => {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.searchParams.has("versions")) {
+      const prefix = url.searchParams.get("prefix");
+      if (!/^photo-backup\/v1\/[0-9a-f-]{36}$/.test(prefix)) return fail();
+      const id = prefix.split("/").pop();
+      let xml = `<ListVersionsResult><Name>local-fixtures</Name><Prefix>${prefix}</Prefix><IsTruncated>false</IsTruncated>`;
+      for (const name of (await readdir(directory)).sort()) {
+        if (
+          !name.startsWith(id) ||
+          !/^[a-f0-9-]{36}(-thumb)?\.(jpg|png|mp4|mov|webp|heic|heif)$/.test(
+            name,
+          )
+        )
+          continue;
+        xml += `<Version><Key>photo-backup/v1/${name}</Key><VersionId>local-${name}</VersionId><Size>${statSync(`${directory}/${name}`).size}</Size></Version>`;
+      }
+      return new Response(`${xml}</ListVersionsResult>`);
+    }
     const key = url.pathname.split("/").pop();
     const identity = request.headers.get("x-amz-meta-identity");
     if (!/^[a-f0-9-]{36}(-thumb)?\.(jpg|png|mp4|mov|webp|heic|heif)$/.test(key))
       return fail();
     const path = `${directory}/${key}`;
     const query = url.searchParams;
+    if (request.method === "DELETE" && query.has("versionId")) {
+      if (query.get("versionId") !== `local-${key}`) return fail();
+      await unlink(path);
+      await unlink(`${path}.meta`);
+      return new Response(null, { status: 204 });
+    }
     if (
       !query.has("uploadId") &&
       (request.method === "GET" || request.method === "HEAD")
