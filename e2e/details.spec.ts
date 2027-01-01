@@ -178,3 +178,66 @@ test("月の検索中の連打、失敗後の再読み込みと非表示", async
   });
   await expect(page.locator("#calendar")).toHaveCount(0);
 });
+
+test("長い詳細を重ねても写真・閲覧領域・操作バーを動かさず再取得しない", async ({
+  page,
+}) => {
+  await page.route("**/api/media", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: (await response.json()).map((row: Media) =>
+        row.id === "dawn"
+          ? { ...row, title: `${"photo".repeat(40)}.jpg` }
+          : row,
+      ),
+    });
+  });
+  let originals = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("/original")) originals++;
+  });
+  await page.goto("/");
+  await page.locator("[data-id=dawn]").tap();
+  await expect(page.locator("#viewer img")).toBeVisible();
+  const toggle = page.getByRole("button", { name: "詳細" });
+  const info = page.locator("#metadata");
+  const geometry = () =>
+    page
+      .locator("#viewer, #viewer img, #preview footer")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getBoundingClientRect().toJSON()),
+      );
+  for (const [width, height] of [
+    [320, 568],
+    [568, 320],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const before = await geometry();
+    await toggle.tap();
+    await expect(info).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await geometry()).toEqual(before);
+    const panel = await info.boundingBox();
+    if (!panel) throw Error();
+    expect(panel.y).toBeGreaterThanOrEqual(before[0].top);
+    expect(panel.y + panel.height).toBeLessThanOrEqual(
+      before[0].top + before[0].height * 0.65,
+    );
+    expect(await info.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true,
+    );
+    if (height === 320) {
+      await info.focus();
+      await page.keyboard.press("End");
+      await expect
+        .poll(() => info.evaluate((el) => el.scrollTop))
+        .toBeGreaterThan(0);
+    }
+    await toggle.tap();
+    await expect(info).toBeHidden();
+    expect(await geometry()).toEqual(before);
+  }
+  expect(originals).toBe(1);
+});

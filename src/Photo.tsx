@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { photoLimit } from "../shared/media";
 
 type Cached = { tag: string; blob: Blob };
@@ -48,6 +48,7 @@ export function Photo({
   generation: string;
   failed: () => void;
 }) {
+  const [ready, setReady] = useState(false);
   const img = useRef<HTMLImageElement>(null);
   useLayoutEffect(() => {
     if (!catalog || !generation) {
@@ -101,13 +102,18 @@ export function Photo({
     };
   }, [path, member, catalog, generation, failed]);
   return (
-    <img
-      ref={img}
-      alt={title}
-      onError={() => {
-        recent.delete(path);
-        failed();
-      }}
-    />
+    <>
+      {!ready && <span aria-busy="true">読み込み中…</span>}
+      <img
+        ref={img}
+        hidden={!ready}
+        alt={ready ? title : ""}
+        onLoad={() => setReady(true)}
+        onError={() => {
+          recent.delete(path);
+          failed();
+        }}
+      />
+    </>
   );
 }
