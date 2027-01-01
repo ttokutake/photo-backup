@@ -307,31 +307,6 @@ test("standalone manifest and protected icons", async ({ request }) => {
   }
 });
 
-test("review selected items full screen", async ({ page }) => {
-  await page.goto("/");
-  await page.locator("[data-id=dawn]").press("Shift+Enter");
-  await page.locator("[data-id=forest]").click();
-  await expect(page.locator("output")).toHaveText("2件選択中");
-  await page.getByText("選択を表示").click();
-  await expect(page.locator("#preview")).toHaveAttribute(
-    "aria-label",
-    "夜明けの山",
-  );
-  await page.getByLabel("次へ").click();
-  await expect(page.locator("#preview")).toHaveAttribute(
-    "aria-label",
-    "森の朝",
-  );
-  await expect(page.getByLabel("次へ")).toBeDisabled();
-  await page
-    .locator("#preview")
-    .getByRole("button", { name: "閉じる" })
-    .click();
-  await page.getByText("選択終了").click();
-  await page.getByRole("button", { name: "共有中", exact: true }).click();
-  await expect(page.locator("section button:visible")).toHaveCount(2);
-});
-
 test("canonical email order and verified account pins protect both slots", async ({
   request,
 }) => {
@@ -649,8 +624,7 @@ test("empty filter differs from the first backup and clearing a grant stays in v
   await page.goto("/");
   await page.locator("nav").getByText("共有中").click();
   const tile = page.locator("[data-id=dune]");
-  await tile.press("Shift+Enter");
-  await page.locator("#inspect").click();
+  await tile.click();
   await page.locator("#share").click();
   await expect(page.locator("#share")).toHaveText("相手に共有");
   await page.keyboard.press("Escape");

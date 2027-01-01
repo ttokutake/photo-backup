@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { Media } from "../shared/media";
+import { type Media, shareBatchSize } from "../shared/media";
 import { Backup } from "./BackupPanel";
 import { Icon } from "./Icon";
 import "./style.css";
@@ -25,6 +25,24 @@ function releaseOnDetach(video: HTMLVideoElement | null) {
       video.removeAttribute("src");
       video.load();
     };
+}
+function detailDate(value: string) {
+  // 時差のない撮影日時や日付だけの保存日は端末の時刻として解釈しない。
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return value.replace("T", " ");
+  const parts = new Intl.DateTimeFormat("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(new Date(value));
+  const { year, month, day, hour, minute, second } = Object.fromEntries(
+    parts.map(({ type, value }) => [type, value]),
+  );
+  return `${year.padStart(4, "0")}-${month}-${day} ${hour}:${minute}:${second}`;
 }
 function Viewer({
   group,
@@ -180,27 +198,11 @@ function Viewer({
             <h2 id="title">{item.title}</h2>
             <p>
               {item.captured
-                ? `撮影 ${item.captured.replace("T", " ").replace(/Z$/, " UTC")}`
+                ? `撮影 ${detailDate(item.captured)}`
                 : "撮影日不明"}
               <br />
-              保存日 {item.date}（UTC） ・{" "}
-              {item.kind === "video" ? "動画" : "写真"} ・{" "}
-              {item.mine
-                ? item.shared
-                  ? "共有中"
-                  : "自分のみ"
-                : "相手から共有"}
+              保存日 {detailDate(item.date)}
             </p>
-            {item.mine && (
-              <button
-                type="button"
-                className="remove"
-                disabled={!!sharing && !sharing.failed}
-                onClick={() => remove([item])}
-              >
-                削除
-              </button>
-            )}
           </div>
         )}
         {sharing?.id === item.id && sharing.failed && (
@@ -235,6 +237,17 @@ function Viewer({
             <Icon name="save" />
             ダウンロード
           </a>
+          {item.mine && (
+            <button
+              type="button"
+              className="remove"
+              disabled={!!sharing && !sharing.failed}
+              onClick={() => remove([item])}
+            >
+              <Icon name="trash" />
+              削除
+            </button>
+          )}
           <button
             type="button"
             id="next"
@@ -275,70 +288,125 @@ type Page = {
 };
 const filters = ["すべて", "写真", "動画", "共有中"];
 function Period({
+  loading,
   value,
   change,
 }: {
+  loading: boolean;
   value: string;
   change: (period: string) => void;
 }) {
-  const currentYear = new Date().getFullYear();
+  const sheet = useRef<HTMLDialogElement>(null);
   const [year, month] = value.split("-");
+  const [draft, setDraft] = useState("");
+  const n = Number(draft);
+  const valid = n >= 1 && n <= 9999;
+  const key = draft.padStart(4, "0");
+  const period =
+    value === "unknown"
+      ? "撮影日不明"
+      : value
+        ? `${year}年${month ? `${Number(month)}月` : ""}`
+        : "";
+  function select(next: string) {
+    sheet.current?.close();
+    if (next !== value) change(next);
+  }
   return (
-    <details id="calendar">
-      <summary>
-        {value === "unknown"
-          ? "撮影日不明"
-          : value
-            ? `${year}年${month ? `${Number(month)}月` : ""}`
-            : "撮影年月"}
-      </summary>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          const data = new FormData(event.currentTarget);
-          const m = data.get("month");
-          change(
-            String(data.get("year")).padStart(4, "0") + (m ? `-${m}` : ""),
-          );
-          event.currentTarget.closest("details")?.removeAttribute("open");
+    <>
+      <button
+        id="period"
+        type="button"
+        aria-haspopup="dialog"
+        aria-label={period ? `絞り込み：${period}` : "絞り込み"}
+        aria-busy={loading}
+        onClick={() => {
+          if (loading) return;
+          setDraft(String(Number(year) || new Date().getFullYear()));
+          sheet.current?.showModal();
         }}
       >
-        <label>
-          年
-          <input
-            type="number"
-            inputMode="numeric"
-            min="1"
-            max="9999"
-            required
-            name="year"
-            defaultValue={Number(year) || currentYear}
-          />
-        </label>
-        <label>
-          月
-          <select name="month" defaultValue={month ?? ""}>
-            <option value="">年全体</option>
-            {Array.from({ length: 12 }, (_, i) => i + 1).map((n) => (
-              <option key={n} value={String(n).padStart(2, "0")}>
-                {n}月
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="submit">表示</button>
-      </form>
-      <button type="button" disabled={!value} onClick={() => change("")}>
-        全期間
+        {loading ? "読み込み中…" : period || "絞り込み"}
       </button>
-      <button
-        type="button"
-        disabled={value === "unknown"}
-        onClick={() => change("unknown")}
-      >
-        撮影日不明
-      </button>
-    </details>
+      <dialog id="calendar" ref={sheet} aria-labelledby="calendarTitle">
+        <div className="toolbar">
+          <h2 id="calendarTitle">絞り込み</h2>
+          <button
+            type="button"
+            aria-label="閉じる"
+            onClick={() => sheet.current?.close()}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+        <button type="button" aria-pressed={!value} onClick={() => select("")}>
+          全期間
+        </button>
+        <div className="year">
+          <button
+            type="button"
+            aria-label="前年"
+            disabled={!valid || n === 1}
+            onClick={() => setDraft(String(n - 1))}
+          >
+            ‹
+          </button>
+          <label>
+            <input
+              aria-label="年"
+              inputMode="numeric"
+              maxLength={4}
+              value={draft}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, ""))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && valid) e.currentTarget.blur();
+              }}
+            />
+            年
+          </label>
+          <button
+            type="button"
+            aria-label="翌年"
+            disabled={!valid || n === 9999}
+            onClick={() => setDraft(String(n + 1))}
+          >
+            ›
+          </button>
+        </div>
+        <div className="months">
+          {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => {
+            const date = `${key}-${String(m).padStart(2, "0")}`;
+            return (
+              <button
+                type="button"
+                key={m}
+                aria-pressed={date === value}
+                disabled={!valid}
+                onClick={() => select(date)}
+              >
+                {m}月
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          disabled={!valid}
+          aria-pressed={value === key}
+          onClick={() => select(key)}
+        >
+          {valid ? `${n}年のすべて` : "1〜9999年を入力してください"}
+        </button>
+        <button
+          type="button"
+          aria-pressed={value === "unknown"}
+          onClick={() => select("unknown")}
+        >
+          撮影日不明
+        </button>
+      </dialog>
+    </>
   );
 }
 function App() {
@@ -347,8 +415,8 @@ function App() {
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
-  const deletion = useRef<HTMLDialogElement>(null);
-  const [deleting, setDeleting] = useState("");
+  const operation = useRef<HTMLDialogElement>(null);
+  const [activity, setActivity] = useState("");
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState(0);
   const [chosen, choose] = useState<Set<string>>();
@@ -375,8 +443,8 @@ function App() {
   const clear = useCallback((preserve = false) => {
     if (!preserve) bookmark.current = null;
     pending.current?.abort();
-    deletion.current?.close();
-    setDeleting("");
+    operation.current?.close();
+    setActivity("");
     setMessage("");
     backup.current?.clear(preserve);
     setSaved(false);
@@ -558,12 +626,78 @@ function App() {
     void load({ replace: page });
   };
   const selected = chosen ? shown.filter((item) => chosen.has(item.id)) : [];
+  const shareable = selected.filter(
+    (item) => item.mine && !item.shared && !item.deleting,
+  );
+  async function shareSelected() {
+    if (
+      !page?.generation ||
+      loading ||
+      operation.current?.open ||
+      !shareable.length
+    )
+      return;
+    if (
+      !window.confirm(
+        `自分の未共有の写真・動画 ${shareable.length}件を相手に共有しますか？`,
+      )
+    )
+      return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    setMessage("");
+    operation.current?.showModal();
+    let done = 0;
+    try {
+      while (done < shareable.length) {
+        const ids = shareable
+          .slice(done, done + shareBatchSize)
+          .map((item) => item.id);
+        setActivity(`共有中 ${done} / ${shareable.length}件`);
+        const response = await fetch("/api/shares", {
+          method: "PUT",
+          headers: {
+            "X-Photo-Member": page.member,
+            "X-Photo-Generation": page.generation,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(ids),
+          signal,
+          redirect: "error",
+        });
+        if (signal.aborted) return;
+        if (response.status !== 204) throw Error();
+        done += ids.length;
+      }
+      const ids = new Set(shareable.map((item) => item.id));
+      setPage({
+        ...page,
+        items: page.items.map((item) =>
+          ids.has(item.id) ? { ...item, shared: true } : item,
+        ),
+      });
+      setMessage(`${done}件を相手に共有しました。`);
+    } catch {
+      if (signal.aborted) return;
+      setMessage(
+        `${done} / ${shareable.length}件の共有を確認しました。残りは一覧で共有状態を確認してください。`,
+      );
+      void load({ replace: page });
+    } finally {
+      if (!signal.aborted) {
+        operation.current?.close();
+        setActivity("");
+        choose(undefined);
+      }
+    }
+  }
   async function remove(targets: Media[]) {
     if (
       !page ||
       !targets.length ||
       targets.some((item) => !item.mine) ||
-      deletion.current?.open
+      operation.current?.open
     )
       return;
     if (loading || !backup.current?.canRemove()) {
@@ -584,12 +718,12 @@ function App() {
     const controller = new AbortController();
     pending.current = controller;
     const { signal } = controller;
-    deletion.current?.showModal();
+    operation.current?.showModal();
     let done = 0;
     let error = "";
     try {
       for (const item of targets) {
-        setDeleting(`削除中 ${done + 1} / ${targets.length}件`);
+        setActivity(`削除中 ${done + 1} / ${targets.length}件`);
         const response = await fetch(`/api/media/${item.id}`, {
           method: "DELETE",
           headers: { "X-Photo-Member": page.member },
@@ -609,8 +743,8 @@ function App() {
       error = "削除結果が不明です。一覧を確認してください。";
     }
     if (signal.aborted) return;
-    deletion.current?.close();
-    setDeleting("");
+    operation.current?.close();
+    setActivity("");
     setMessage(`${done} / ${targets.length}件の削除を確認しました。${error}`);
     if (error || saved || (page.cursor && targets.length === page.items.length))
       void load({ replace: page });
@@ -623,9 +757,11 @@ function App() {
     }
   }
   function toggle(item: Media) {
-    const next = new Set(chosen);
-    if (!next.delete(item.id)) next.add(item.id);
-    choose(next.size ? next : undefined);
+    choose((current) => {
+      const next = new Set(current);
+      if (!next.delete(item.id)) next.add(item.id);
+      return next.size ? next : undefined;
+    });
   }
   return (
     <Backup
@@ -638,11 +774,11 @@ function App() {
       onSaved={() => setSaved(true)}
     >
       <dialog
-        ref={deletion}
-        aria-label="削除中"
+        ref={operation}
+        aria-label={activity}
         onCancel={(e) => e.preventDefault()}
       >
-        <p role="status">{deleting}</p>
+        <p role="status">{activity}</p>
       </dialog>
       {message && <p role="status">{message}</p>}
       <div className="toolbar" id="selection" hidden={!chosen}>
@@ -661,23 +797,10 @@ function App() {
         )}
         <button
           type="button"
-          disabled={chosen?.size === shown.length}
-          onClick={() => choose(new Set(shown.map((m) => m.id)))}
+          disabled={!shareable.length || !page?.generation || loading}
+          onClick={shareSelected}
         >
-          全選択
-        </button>
-        <button
-          type="button"
-          id="inspect"
-          disabled={!chosen?.size || selected.some((item) => item.deleting)}
-          onClick={() =>
-            show({
-              group: selected,
-              index: 0,
-            })
-          }
-        >
-          選択を表示
+          共有
         </button>
       </div>
       <nav aria-label="表示する項目" hidden={!!chosen}>
@@ -694,7 +817,7 @@ function App() {
         ))}
       </nav>
       {page && !chosen && (
-        <Period key={period} value={period} change={changePeriod} />
+        <Period loading={loading} value={period} change={changePeriod} />
       )}
       {page && !period && !items.length && (
         <div className="empty">
@@ -863,15 +986,7 @@ function App() {
                 : current,
             );
           }}
-          close={() => {
-            show(undefined);
-            if (chosen && filter === 3) {
-              const remaining = new Set(
-                [...chosen].filter((id) => visible.has(id)),
-              );
-              choose(remaining.size ? remaining : undefined);
-            }
-          }}
+          close={() => show(undefined)}
         />
       )}
     </Backup>

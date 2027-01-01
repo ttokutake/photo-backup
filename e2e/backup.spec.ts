@@ -32,7 +32,7 @@ test("picker defaults, exclusion, private restore, grants and automatic duplicat
   await page.getByLabel(/dune.mp4/).uncheck();
   await expect(page.locator("#total")).toContainText("1件");
   expect(writes).toEqual([]);
-  await page.getByText("バックアップ開始").click();
+  await page.getByText("未保存分をバックアップ").click();
   await expect(page.locator("#total")).toHaveText("完了・保存済み 1件");
   expect(writes).toHaveLength(3);
   const id = writes[1].split("/")[3];
@@ -330,10 +330,10 @@ test("pagination and same-name originals preserve every authorized entry", async
   await page.setViewportSize({ width: 320, height: 740 });
   await page.goto("/");
   const calendar = page.locator("#calendar");
-  await calendar.locator("summary").click();
+  await page.locator("#period").click();
   await calendar.locator("input").fill("2020");
-  await calendar.getByText("表示", { exact: true }).click();
-  await expect(calendar.locator("summary")).toHaveText("2020年");
+  await calendar.getByText("2020年のすべて", { exact: true }).click();
+  await expect(page.locator("#period")).toHaveText("2020年");
   await expect(page.locator("section button")).toHaveCount(48);
   await page.locator("#more").click();
   await expect(page.locator("section button")).toHaveCount(50);
@@ -356,12 +356,11 @@ test("pagination and same-name originals preserve every authorized entry", async
   await expect(image).toHaveAttribute("src", `/api/media/${id}/original`);
   expect(lists).toEqual(["?period=2020", `?period=2020&item=${id}`]);
   await page.keyboard.press("Escape");
-  await calendar.locator("summary").click();
-  await calendar.locator("select").selectOption("11");
-  await calendar.getByText("表示", { exact: true }).click();
+  await page.locator("#period").click();
+  await calendar.getByText("11月", { exact: true }).click();
   await expect(page.locator("section button")).toHaveCount(1);
   await expect(page.locator("section h2")).toHaveText("2020年11月1日");
-  await calendar.locator("summary").click();
+  await page.locator("#period").click();
   await calendar.getByRole("button", { name: "撮影日不明" }).click();
   await expect(page.locator("section h2")).toHaveText("撮影日不明");
   await expect(page.locator("section button")).toHaveCount(3);
@@ -502,4 +501,80 @@ test("reserved bytes cannot exceed the household limit across accounts", async (
     });
     expect(result.status()).toBe(i === 6 ? 507 : 200);
   }
+});
+
+test("選択を開かず未保存分だけを保存し、同名同サイズの別内容や相手の保存分を除外しない", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  const space = { "x-test-space": `trial-${randomUUID()}` };
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.setExtraHTTPHeaders(space);
+  const writes: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET") writes.push(r.method());
+  });
+  await page.goto("/");
+  const choose = async (values: number[]) => {
+    await page.locator("#pick").click();
+    const picker = page.waitForEvent("filechooser");
+    await page.locator("#pickFiles").click();
+    await (await picker).setFiles(
+      values.map((value) => ({
+        name: "sample.jpg",
+        mimeType: "image/jpeg",
+        // JPEG コメントを1バイトだけ変え、ファイル名・サイズと画素を揃える。
+        buffer: Buffer.concat([
+          jpeg.subarray(0, 2),
+          Buffer.from([255, 254, 0, 3, value]),
+          jpeg.subarray(2),
+        ]),
+      })),
+    );
+    await expect(page.locator("#matching")).toContainText("保存済み");
+    await expect(page.locator("#choices")).not.toHaveAttribute("open", "");
+    await expect(page.locator("#candidates input:checked")).toHaveCount(
+      values.length,
+    );
+  };
+  const start = page.getByRole("button", { name: "未保存分をバックアップ" });
+  await choose([1]);
+  await page.locator("#choices summary").click();
+  await page.locator("#clearFiles").click();
+  await expect(page.locator("#addition")).toBeHidden();
+  await choose([1, 1, 2]);
+  await expect(start).toBeInViewport();
+  expect(writes).toEqual([]);
+  await start.click();
+  await expect(page.locator("#transfer")).toContainText("新規 2 ・ 保存済み 1");
+  expect(writes.splice(0)).toEqual([
+    "POST",
+    "PUT",
+    "PUT",
+    "POST",
+    "POST",
+    "PUT",
+    "PUT",
+  ]);
+  await expect(page.locator("section button")).toHaveCount(2);
+  const id = await page
+    .locator("section button")
+    .first()
+    .getAttribute("data-id");
+  await choose([1, 2]);
+  await start.click();
+  await expect(page.locator("#transfer")).toContainText("新規 0 ・ 保存済み 2");
+  expect(writes.splice(0)).toEqual(["POST", "POST"]);
+  const headers = { ...space, Origin: String(baseURL), "X-Photo-Member": "a" };
+  expect(
+    (await request.put(`/api/media/${id}/share`, { headers })).status(),
+  ).toBe(204);
+  await page.setExtraHTTPHeaders({ ...space, "x-scenario": "b" });
+  await page.reload();
+  await expect(page.locator("section button")).toHaveCount(1);
+  await choose([1, 2]);
+  await start.click();
+  await expect(page.locator("#transfer")).toContainText("新規 2 ・ 保存済み 0");
+  expect(writes).toEqual(["POST", "PUT", "PUT", "POST", "PUT", "PUT"]);
 });
