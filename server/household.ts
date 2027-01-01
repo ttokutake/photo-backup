@@ -6,6 +6,7 @@ import {
   type Manifest,
   maxThumb,
   type Receipt,
+  uploadSlots,
 } from "../shared/backup";
 import { shareBatchSize } from "../shared/media";
 import { contentId, fits, matchesHeader, valid } from "./backup";
@@ -484,7 +485,7 @@ export class Household extends DurableObject<Bindings> {
     if (row.pending === "deleting") return empty(409);
     if (row.ready) return action === "finish" ? receipt(row) : empty(409);
     if (this.busy.has(id)) return empty(409);
-    if (this.busy.size >= 2) return empty(429);
+    if (this.busy.size >= uploadSlots) return empty(429);
     if (
       this.sql
         .exec("SELECT 1 FROM expiry WHERE id=? AND cleaning=1", id)

@@ -90,7 +90,9 @@ for (const mode of ["手動停止", "再読込", "期限切れ", "409", "507"]) 
   }, info) => {
     const folder = info.outputPath("DCIM");
     mkdirSync(folder);
-    for (const i of [1, 2]) writeFileSync(join(folder, `${i}.jpg`), photo(i));
+    const count = mode === "手動停止" ? 3 : 2;
+    for (let i = 1; i <= count; i++)
+      writeFileSync(join(folder, `${i}.jpg`), photo(i));
     let parts = 0,
       checks = 0,
       finishes = 0;
@@ -110,7 +112,7 @@ for (const mode of ["手動停止", "再読込", "期限切れ", "409", "507"]) 
     });
     await select(page, folder);
     await page.locator("#begin").click();
-    await expect.poll(() => finishes).toBe(2);
+    await expect.poll(() => finishes).toBe(count);
     const action = page.locator("#transferAction");
     const reload = mode === "再読込" || mode === "期限切れ";
     const record = () =>
@@ -126,7 +128,7 @@ for (const mode of ["手動停止", "再読込", "期限切れ", "409", "507"]) 
       await expect(page.locator("#stage")).toContainText("容量不足");
     paused = false;
     gate.resolve();
-    expect([checks, parts]).toEqual([2, 2]);
+    expect([checks, parts]).toEqual([count, count]);
     if (reload) {
       await page.reload();
       await page.locator("#pick").click();
@@ -145,19 +147,19 @@ for (const mode of ["手動停止", "再読込", "期限切れ", "409", "507"]) 
       await page.locator("#begin").click();
     } else await action.click();
     await expect(page.locator("#stage")).toHaveText("処理完了 100%");
-    expect([checks, parts]).toEqual([4, 2]);
+    expect([checks, parts]).toEqual([count * 2, count]);
     await page.reload();
-    writeFileSync(join(folder, "1.jpg"), photo(3));
+    writeFileSync(join(folder, "1.jpg"), photo(count + 1));
     await select(page, folder);
     await page.locator("#begin").click();
     await expect(page.locator("#results")).toContainText(
-      "新規 1 ・ 保存済み 1",
+      `新規 1 ・ 保存済み ${count - 1}`,
     );
-    expect([checks, parts]).toEqual([6, 3]);
+    expect([checks, parts]).toEqual([count * 3, count + 1]);
   });
 }
 
-test("世帯で同時に2件まで。同じ予約は409、3件目は429、他人の予約は404", async ({
+test("世帯で同時に3件まで。同じ予約は409、4件目は429、他人の予約は404", async ({
   request,
   baseURL,
 }) => {
@@ -190,20 +192,21 @@ test("世帯で同時に2件まで。同じ予約は409、3件目は429、他人
   };
   const a = await reserve("a", 1);
   const b = await reserve("b", 1);
+  const held = [a, b, await reserve("a", 2)];
   const other = await reserve("b", 2);
   const path = (id: string) => `.seed/${id}.jpg`;
-  for (const { id } of [a, b]) writeFileSync(`${path(id)}.fault`, "hold-PUT");
-  const pair = Promise.all([a.put(), b.put()]);
+  for (const { id } of held) writeFileSync(`${path(id)}.fault`, "hold-PUT");
+  const pending = Promise.all(held.map((r) => r.put()));
   try {
     await expect
-      .poll(() => [a, b].every(({ id }) => existsSync(`${path(id)}.trace`)))
+      .poll(() => held.every(({ id }) => existsSync(`${path(id)}.trace`)))
       .toBe(true);
     expect(await a.put()).toBe(409);
     expect(await other.put()).toBe(429);
     expect(await b.put(a.id)).toBe(404);
   } finally {
-    for (const { id } of [a, b]) writeFileSync(`${path(id)}.fault`, "");
+    for (const { id } of held) writeFileSync(`${path(id)}.fault`, "");
   }
-  expect(await pair).toEqual([200, 200]);
+  expect(await pending).toEqual([200, 200, 200]);
   expect(await other.put()).toBe(200);
 });
