@@ -80,3 +80,27 @@ test("詳細欄だけを日本時間で表示し、時差や時刻のない値�
     ).toHaveLength(before);
   }
 });
+
+test("絞り込みは選択後の年月を示し、全期間で元に戻る", async ({ page }) => {
+  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+  const lists: string[] = [];
+  page.on("request", (r) => {
+    const url = new URL(r.url());
+    if (url.pathname === "/api/media") lists.push(url.search);
+  });
+  await page.goto("/");
+  const panel = page.locator("#calendar");
+  const label = panel.locator("summary");
+  await expect(label).toHaveText("絞り込み");
+  await label.click();
+  await panel.locator("input").fill("2025");
+  await panel.locator("select").selectOption("09");
+  expect(lists).toEqual([""]);
+  await panel.getByText("表示", { exact: true }).click();
+  await expect(label).toHaveText("2025年9月");
+  await expect(label).toHaveAttribute("aria-label", "絞り込み：2025年9月");
+  await label.click();
+  await panel.getByText("全期間", { exact: true }).click();
+  await expect(label).toHaveText("絞り込み");
+  expect(lists).toEqual(["", "?period=2025-09", ""]);
+});

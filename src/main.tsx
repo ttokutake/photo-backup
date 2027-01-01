@@ -271,14 +271,16 @@ function Period({
 }) {
   const currentYear = new Date().getFullYear();
   const [year, month] = value.split("-");
+  const period =
+    value === "unknown"
+      ? "撮影日不明"
+      : value
+        ? `${year}年${month ? `${Number(month)}月` : ""}`
+        : "";
   return (
     <details id="calendar">
-      <summary>
-        {value === "unknown"
-          ? "撮影日不明"
-          : value
-            ? `${year}年${month ? `${Number(month)}月` : ""}`
-            : "撮影年月"}
+      <summary aria-label={period ? `絞り込み：${period}` : "絞り込み"}>
+        {period || "絞り込み"}
       </summary>
       <form
         onSubmit={(event) => {
