@@ -6,7 +6,19 @@ import { Backup } from "./BackupPanel";
 import { Icon } from "./Icon";
 import "./style.css";
 
-type Preview = { group: Media[]; index: number };
+type Preview = { group: Media[]; index: number; restored?: boolean };
+type Bookmark = {
+  id: string;
+  member: string;
+  catalogId: string;
+  generation: string;
+  filter: number;
+};
+function matchesFilter(item: Media, filter: number) {
+  return [true, item.kind === "photo", item.kind === "video", item.shared][
+    filter
+  ];
+}
 function releaseOnDetach(video: HTMLVideoElement | null) {
   if (video)
     return () => {
@@ -17,11 +29,14 @@ function releaseOnDetach(video: HTMLVideoElement | null) {
 function Viewer({
   group,
   index,
+  restored,
+  remember,
   member,
   remove,
   update,
   close,
 }: Preview & {
+  remember: (id: string) => void;
   member: string;
   remove: (items: Media[]) => void;
   update: (item: Media) => void;
@@ -38,6 +53,15 @@ function Viewer({
   useLayoutEffect(() => {
     dialog.current?.showModal();
   }, []);
+  useLayoutEffect(() => {
+    // 一覧側で表示を消す前に、スワイプ後の現在位置だけを記憶する。
+    const hide = () => {
+      if (document.hidden && dialog.current?.open && failed !== item.id)
+        remember(item.id);
+    };
+    document.addEventListener("visibilitychange", hide, true);
+    return () => document.removeEventListener("visibilitychange", hide, true);
+  }, [remember, item.id, failed]);
   const path = `/api/media/${item.id}/`;
   async function share() {
     setSharing({ id: item.id, failed: false });
@@ -136,7 +160,8 @@ function Viewer({
             controls
             playsInline
             muted
-            autoPlay
+            autoPlay={!restored}
+            preload={restored ? "none" : undefined}
             src={`${path}original`}
             onError={error}
           />
@@ -328,6 +353,7 @@ function App() {
   const [filter, setFilter] = useState(0);
   const [chosen, choose] = useState<Set<string>>();
   const [preview, show] = useState<Preview>();
+  const bookmark = useRef<Bookmark | null>(null);
   const backup = useRef<Backup>(null);
   const pending = useRef<AbortController | null>(null);
   const press = useRef({ timer: 0, x: 0, y: 0, ignore: false });
@@ -347,6 +373,7 @@ function App() {
     };
   }, []);
   const clear = useCallback((preserve = false) => {
+    if (!preserve) bookmark.current = null;
     pending.current?.abort();
     deletion.current?.close();
     setDeleting("");
@@ -420,6 +447,50 @@ function App() {
           choose(undefined);
           show(undefined);
         }
+        const target = preserve ? bookmark.current : null;
+        if (
+          target &&
+          target.member === member &&
+          target.catalogId === catalogId &&
+          target.generation === generation
+        ) {
+          let group = data.filter(
+            (m) => !m.deleting && matchesFilter(m, target.filter),
+          );
+          let index = group.findIndex((m) => m.id === target.id);
+          // 先頭ページにない場合も、途中の全ページを読み直さない。
+          if (
+            index < 0 &&
+            result.headers.has("X-Next") &&
+            !data.some((m) => m.id === target.id)
+          ) {
+            url.searchParams.set("item", target.id);
+            const single = await fetch(url.pathname + url.search, {
+              signal,
+              redirect: "error",
+            });
+            if (
+              single.status !== 200 ||
+              single.headers.get("X-Photo-Member") !== member ||
+              single.headers.get("X-Photo-Catalog-Id") !== catalogId ||
+              single.headers.get("X-Photo-Generation") !== generation
+            )
+              throw Error();
+            const rows: Media[] = await single.json();
+            if (signal.aborted) return;
+            if (
+              rows.length === 1 &&
+              rows[0].id === target.id &&
+              !rows[0].deleting &&
+              matchesFilter(rows[0], target.filter)
+            ) {
+              group = rows;
+              index = 0;
+            }
+          }
+          if (index >= 0) show({ group, index, restored: true });
+        }
+        bookmark.current = null;
         setPage({
           period,
           catalogId,
@@ -478,10 +549,7 @@ function App() {
     return () => window.removeEventListener("scroll", update);
   }, [saved, page, loading, preview, chosen, load]);
   const items = page?.items ?? [];
-  const shown = items.filter(
-    (item) =>
-      [true, item.kind === "photo", item.kind === "video", item.shared][filter],
-  );
+  const shown = items.filter((item) => matchesFilter(item, filter));
   const visible = new Set(shown.map((item) => item.id));
   const refresh = () => void load();
   const period = page?.period ?? "";
@@ -768,6 +836,16 @@ function App() {
       {preview && page && (
         <Viewer
           {...preview}
+          remember={(id) => {
+            if (page.catalogId && page.generation)
+              bookmark.current = {
+                id,
+                member: page.member,
+                catalogId: page.catalogId,
+                generation: page.generation,
+                filter,
+              };
+          }}
           remove={remove}
           member={page.member}
           update={(updated) => {

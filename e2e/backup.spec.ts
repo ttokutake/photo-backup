@@ -337,6 +337,25 @@ test("pagination and same-name originals preserve every authorized entry", async
   await expect(page.locator("section button")).toHaveCount(48);
   await page.locator("#more").click();
   await expect(page.locator("section button")).toHaveCount(50);
+  // 2ページ目の1件を復元するために、前のページを順番に取得しない。
+  const last = page.locator("section button").last();
+  const id = await last.getAttribute("data-id");
+  await last.tap();
+  const image = page.locator("#viewer img");
+  await expect(image).toHaveAttribute("src", `/api/media/${id}/original`);
+  const lists: string[] = [];
+  page.on("request", (r) => {
+    const url = new URL(r.url());
+    if (url.pathname === "/api/media") lists.push(url.search);
+  });
+  for (const hidden of [true, false])
+    await page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { value, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await expect(image).toHaveAttribute("src", `/api/media/${id}/original`);
+  expect(lists).toEqual(["?period=2020", `?period=2020&item=${id}`]);
+  await page.keyboard.press("Escape");
   await calendar.locator("summary").click();
   await calendar.locator("select").selectOption("11");
   await calendar.getByText("表示", { exact: true }).click();
