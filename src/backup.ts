@@ -149,9 +149,7 @@ async function upload(
   for (let attempt = 0; ; attempt++) {
     try {
       // 成否不明の PUT を再送する前に、必ず所有者の受領記録を読み直す。
-      describe(
-        attempt ? "再試行 ・ 保存状況を確認中" : "保存済みの原本と照合中",
-      );
+      describe(attempt ? "再試行 ・ 保存状況を確認中" : "保存済み分と照合中");
       const start = await send("/api/uploads", manifest, "POST");
       signal.throwIfAborted();
       if (
@@ -370,14 +368,14 @@ export async function runBackup(
           : "未完了";
       stage =
         signal.reason === "connection"
-          ? "接続が変わったため中断しました。接続後に再開を押してください。"
+          ? "接続変更で中断。再接続後に「再開」を押してください。"
           : signal.aborted
             ? "一時停止しました"
             : c.status === "容量不足"
-              ? "容量不足のため停止しました"
+              ? "容量不足で停止しました"
               : error instanceof TransientFailure
-                ? "自動再試行を停止しました。時間をおいて再開してください。"
-                : "処理に失敗しました。接続やファイルを確認してください。";
+                ? "自動再試行を停止。時間をおいて再開してください。"
+                : "失敗しました。接続やファイルを確認してください。";
       update(signal.aborted ? 0 : 1);
 
       return c;

@@ -27,14 +27,14 @@ function connection(wifi: boolean) {
   const type = network()?.type;
   const blocked = !navigator.onLine || (wifi && type !== "wifi");
   const notice = !navigator.onLine
-    ? "オフラインです。接続後に操作してください。"
+    ? "オフラインです。接続してください。"
     : !wifi
-      ? "Wi-Fi 制限なし ・ モバイル通信料にご注意ください。"
+      ? "モバイル通信料にご注意ください。"
       : type === "wifi"
-        ? "Wi-Fi 接続を確認しました。"
+        ? "Wi-Fi 接続中"
         : !type || type === "unknown"
-          ? "Wi-Fi を確認できないため送信を停止しています。端末のモバイルデータ通信をオフにしてから制限を解除してください。"
-          : "Wi-Fi 未接続のため送信できません。";
+          ? "Wi-Fi を確認できないため停止中。端末のモバイル通信をオフにしてから制限を解除してください。"
+          : "送信には Wi-Fi 接続が必要です。";
   return { blocked, notice };
 }
 function preferenceKey(member: string) {
@@ -329,7 +329,7 @@ export class Backup extends Component<Props, State> {
         action: "初期化する",
         danger: true,
         message:
-          "試用目録の保存記録・予約・使用量・共有・本人登録をすべて消します。保存先の原本は残りますが、アプリからは開けなくなります。他の端末での操作を止めてから初期化してください。",
+          "先に他の端末での操作を止めてください。保存記録・予約・使用量・共有・本人登録を消します。原本は残りますが、アプリから開けなくなります。",
       })) ||
       !this.settings.current?.open ||
       this.state.started ||
@@ -346,8 +346,7 @@ export class Backup extends Component<Props, State> {
       });
       if (response.status === 409) {
         this.setState({
-          resetNotice:
-            "本人だけが登録された試用目録で、転送中でないときに初期化できます。",
+          resetNotice: "本人だけが登録され、転送中でない場合に初期化できます。",
         });
         return;
       }
@@ -395,8 +394,7 @@ export class Backup extends Component<Props, State> {
       (!(await this.ask({
         title: "Wi-Fi 制限を解除しますか？",
         action: "解除する",
-        message:
-          "Wi-Fi 制限を解除するとモバイル通信料がかかる場合があります。この端末だけに適用します。",
+        message: "この端末でモバイル通信料がかかる場合があります。",
       })) ||
         !this.settings.current?.open ||
         !!this.run)
@@ -433,7 +431,7 @@ export class Backup extends Component<Props, State> {
   private choose = (source: HTMLInputElement | null) => {
     this.openedBy = this.session;
     this.setState({
-      scanning: "端末からのファイル一覧を待っています。まだ送信していません。",
+      scanning: "ファイル選択中 ・ 未送信",
     });
     source?.click();
   };
@@ -730,11 +728,6 @@ export class Backup extends Component<Props, State> {
                 閉じる
               </button>
             </div>
-            {!panel && !scanning && (
-              <p>
-                端末で写真やフォルダを選んでください。選んだ中から、まだ保存していないものだけをバックアップします。
-              </p>
-            )}
             <div
               className={panel ? "compact" : "methods"}
               hidden={!!progress || running}
@@ -795,9 +788,7 @@ export class Backup extends Component<Props, State> {
                     : `候補 ${selected}件 ・ ${size(bytes)}`}
                 </p>
                 {!progress && !!available && (
-                  <p id="matching">
-                    開始後に内容を照合し、保存済みのものはスキップします。新規の写真・動画は自分だけに表示されます。
-                  </p>
+                  <p id="matching">保存済みはスキップ。新規分は非公開。</p>
                 )}
                 <div id="details" hidden={!progress}>
                   <progress
@@ -838,7 +829,7 @@ export class Backup extends Component<Props, State> {
               {(!progress || running || resume) && (
                 <p id="destination">
                   {local && "合成データのみ。"}
-                  別アプリの使用中は転送が止まることがあります。終了・再読み込み後は同じファイルを選び直してください。
+                  アプリ切替で中断する場合があります。終了・再読込後は同じファイルを再選択。
                 </p>
               )}
               <p
@@ -846,7 +837,7 @@ export class Backup extends Component<Props, State> {
                 hidden={!skipped && !emptyFolder}
                 aria-live="polite"
               >
-                {emptyFolder && "選んだフォルダにファイルがありません。"}
+                {emptyFolder && "ファイルがありません。"}
                 {skipped > 0 &&
                   `対象外 ${skipped}件（非対応形式・空・15 GB超）`}
               </p>
@@ -1005,7 +996,7 @@ export class Backup extends Component<Props, State> {
             />
             Wi-Fi 接続時のみ送信
           </label>
-          <p>このブラウザで自分のバックアップにのみ適用します。</p>
+          <p>このブラウザで自分にのみ適用。</p>
           <p id="networkStatus" aria-live="polite">
             {warning}
           </p>
