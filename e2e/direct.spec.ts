@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { block } from "../shared/backup";
 
@@ -244,3 +244,61 @@ test("小さな写真は従来経路のまま、再選択は照合だけ", async
     ).toEqual(events);
   }
 });
+
+// 合成ファイルをパスで指定し、Playwright のバッファ転送上限を避ける。
+for (const [mode, mib] of [
+  ["direct", 1],
+  ["relay", 100],
+  ["direct", 100],
+] as const)
+  test(`端末のアップロード通信を事前確認込みで数える：${mode} ${mib} MiB`, async ({
+    page,
+  }, info) => {
+    test.setTimeout(90000);
+    const size = mib * 1024 * 1024;
+    const path = info.outputPath("volume.mp4");
+    writeFileSync(path, video);
+    truncateSync(path, size);
+    await page.setExtraHTTPHeaders({
+      "x-test-space": `direct-${randomUUID()}`,
+    });
+    await page.addInitScript(install, mode);
+    await page.goto("/");
+    await expect(page.locator("#pick")).toBeEnabled();
+    await page.locator("#files").setInputFiles(path);
+    const counter = ".seed/direct-methods";
+    writeFileSync(counter, "");
+    let app = 0;
+    page.on("request", (req) => {
+      if (new URL(req.url()).pathname.startsWith("/api/uploads")) app++;
+    });
+    const started = Date.now();
+    await page.locator("#begin").click();
+    await expect(page.locator("#stage")).toHaveText("処理完了 100%", {
+      timeout: 60000,
+    });
+    const elapsed = Date.now() - started;
+    const stats = await page.evaluate(() => Reflect.get(window, "stats"));
+    const methods = readFileSync(counter, "utf8").split("\n");
+    const puts = methods.filter((m) => m === "PUT").length;
+    const options = methods.filter((m) => m === "OPTIONS").length;
+    const n = Math.ceil(size / block);
+    const parts = mode === "relay" ? 0 : n - 1;
+    console.log(
+      "計測",
+      mode,
+      mib,
+      app,
+      puts,
+      options,
+      app + puts + options,
+      stats.relay,
+      elapsed,
+    );
+    expect(app).toBe(n + 2 + parts);
+    expect(puts).toBe(parts);
+    expect(options).toBeLessThanOrEqual(parts);
+    expect(options).toBeGreaterThanOrEqual(parts ? 1 : 0);
+    expect(stats.relay).toBe(parts ? block : size);
+    expect(stats.relay + stats.direct).toBe(size);
+  });

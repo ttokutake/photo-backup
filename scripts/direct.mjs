@@ -51,11 +51,15 @@ export async function direct(saved) {
   const server = createServer(async (req, res) => {
     try {
       if (req.headers.origin !== origin) return res.writeHead(403).end();
+      // ブラウザーが自動送信する事前確認も送信先で数える。署名や URL は残さない。
+      if (req.method === "OPTIONS" || req.method === "PUT")
+        appendFileSync(".seed/direct-methods", `${req.method}\n`);
       res.setHeader("Access-Control-Allow-Origin", origin);
       if (req.method === "OPTIONS")
         return res
           .writeHead(204, {
             "Access-Control-Allow-Methods": "PUT",
+            "Access-Control-Max-Age": "600",
             "Access-Control-Allow-Headers":
               "x-amz-checksum-sha256, x-test-space",
           })
