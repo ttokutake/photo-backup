@@ -608,7 +608,7 @@ test("転送中の一覧操作と完了後の反映でキューを重複させ�
       buffer: readFileSync(jpeg),
     })),
   );
-  await page.getByRole("button", { name: "バックアップ開始" }).click();
+  await page.getByRole("button", { name: "未保存分をバックアップ" }).click();
   const dock = page.locator("#transfer");
   await expect(page.locator("#addition")).toBeHidden();
   await expect(dock).toContainText("保存を確認中");

@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import type { Media } from "../shared/media";
+import { type Media, shareBatchSize } from "../shared/media";
 import { Backup } from "./BackupPanel";
 import { Icon } from "./Icon";
 import "./style.css";
@@ -390,8 +390,8 @@ function App() {
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
-  const deletion = useRef<HTMLDialogElement>(null);
-  const [deleting, setDeleting] = useState("");
+  const operation = useRef<HTMLDialogElement>(null);
+  const [activity, setActivity] = useState("");
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState(0);
   const [chosen, choose] = useState<Set<string>>();
@@ -416,8 +416,8 @@ function App() {
   }, []);
   const clear = useCallback((preserve = false) => {
     pending.current?.abort();
-    deletion.current?.close();
-    setDeleting("");
+    operation.current?.close();
+    setActivity("");
     setMessage("");
     backup.current?.clear(preserve);
     setSaved(false);
@@ -558,12 +558,78 @@ function App() {
     void load({ replace: page });
   };
   const selected = chosen ? shown.filter((item) => chosen.has(item.id)) : [];
+  const shareable = selected.filter(
+    (item) => item.mine && !item.shared && !item.deleting,
+  );
+  async function shareSelected() {
+    if (
+      !page?.generation ||
+      loading ||
+      operation.current?.open ||
+      !shareable.length
+    )
+      return;
+    if (
+      !window.confirm(
+        `自分の未共有の写真・動画 ${shareable.length}件を相手に共有しますか？`,
+      )
+    )
+      return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    setMessage("");
+    operation.current?.showModal();
+    let done = 0;
+    try {
+      while (done < shareable.length) {
+        const ids = shareable
+          .slice(done, done + shareBatchSize)
+          .map((item) => item.id);
+        setActivity(`共有中 ${done} / ${shareable.length}件`);
+        const response = await fetch("/api/shares", {
+          method: "PUT",
+          headers: {
+            "X-Photo-Member": page.member,
+            "X-Photo-Generation": page.generation,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(ids),
+          signal,
+          redirect: "error",
+        });
+        if (signal.aborted) return;
+        if (response.status !== 204) throw Error();
+        done += ids.length;
+      }
+      const ids = new Set(shareable.map((item) => item.id));
+      setPage({
+        ...page,
+        items: page.items.map((item) =>
+          ids.has(item.id) ? { ...item, shared: true } : item,
+        ),
+      });
+      setMessage(`${done}件を相手に共有しました。`);
+    } catch {
+      if (signal.aborted) return;
+      setMessage(
+        `${done} / ${shareable.length}件の共有を確認しました。残りは一覧で共有状態を確認してください。`,
+      );
+      void load({ replace: page });
+    } finally {
+      if (!signal.aborted) {
+        operation.current?.close();
+        setActivity("");
+        choose(undefined);
+      }
+    }
+  }
   async function remove(targets: Media[]) {
     if (
       !page ||
       !targets.length ||
       targets.some((item) => !item.mine) ||
-      deletion.current?.open
+      operation.current?.open
     )
       return;
     if (loading || !backup.current?.canRemove()) {
@@ -584,12 +650,12 @@ function App() {
     const controller = new AbortController();
     pending.current = controller;
     const { signal } = controller;
-    deletion.current?.showModal();
+    operation.current?.showModal();
     let done = 0;
     let error = "";
     try {
       for (const item of targets) {
-        setDeleting(`削除中 ${done + 1} / ${targets.length}件`);
+        setActivity(`削除中 ${done + 1} / ${targets.length}件`);
         const response = await fetch(`/api/media/${item.id}`, {
           method: "DELETE",
           headers: { "X-Photo-Member": page.member },
@@ -609,8 +675,8 @@ function App() {
       error = "削除結果が不明です。一覧を確認してください。";
     }
     if (signal.aborted) return;
-    deletion.current?.close();
-    setDeleting("");
+    operation.current?.close();
+    setActivity("");
     setMessage(`${done} / ${targets.length}件の削除を確認しました。${error}`);
     if (error || saved || (page.cursor && targets.length === page.items.length))
       void load({ replace: page });
@@ -623,9 +689,11 @@ function App() {
     }
   }
   function toggle(item: Media) {
-    const next = new Set(chosen);
-    if (!next.delete(item.id)) next.add(item.id);
-    choose(next.size ? next : undefined);
+    choose((current) => {
+      const next = new Set(current);
+      if (!next.delete(item.id)) next.add(item.id);
+      return next.size ? next : undefined;
+    });
   }
   return (
     <Backup
@@ -638,11 +706,11 @@ function App() {
       onSaved={() => setSaved(true)}
     >
       <dialog
-        ref={deletion}
-        aria-label="削除中"
+        ref={operation}
+        aria-label={activity}
         onCancel={(e) => e.preventDefault()}
       >
-        <p role="status">{deleting}</p>
+        <p role="status">{activity}</p>
       </dialog>
       {message && <p role="status">{message}</p>}
       <div className="toolbar" id="selection" hidden={!chosen}>
@@ -661,23 +729,10 @@ function App() {
         )}
         <button
           type="button"
-          disabled={chosen?.size === shown.length}
-          onClick={() => choose(new Set(shown.map((m) => m.id)))}
+          disabled={!shareable.length || !page?.generation || loading}
+          onClick={shareSelected}
         >
-          全選択
-        </button>
-        <button
-          type="button"
-          id="inspect"
-          disabled={!chosen?.size || selected.some((item) => item.deleting)}
-          onClick={() =>
-            show({
-              group: selected,
-              index: 0,
-            })
-          }
-        >
-          選択を表示
+          共有
         </button>
       </div>
       <nav aria-label="表示する項目" hidden={!!chosen}>
@@ -853,15 +908,7 @@ function App() {
                 : current,
             );
           }}
-          close={() => {
-            show(undefined);
-            if (chosen && filter === 3) {
-              const remaining = new Set(
-                [...chosen].filter((id) => visible.has(id)),
-              );
-              choose(remaining.size ? remaining : undefined);
-            }
-          }}
+          close={() => show(undefined)}
         />
       )}
     </Backup>
