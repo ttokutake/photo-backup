@@ -81,12 +81,16 @@ function CatalogId({ id }: { id: string }) {
 
 type Props = {
   catalogId?: string;
+  generation: string;
   member: string;
   local: boolean;
   refresh: () => void;
   onSaved: () => void;
   children: ReactNode;
 };
+function sessionKey({ member, catalogId, generation }: Props) {
+  return [member, catalogId, generation].join(":");
+}
 function empty() {
   return {
     candidates: [] as Candidate[],
@@ -131,7 +135,27 @@ export class Backup extends Component<Props, State> {
   private scan: FileList | null = null;
   private openedBy = "";
   private owner = "";
+  private session = "";
   private run?: { controller: AbortController; queue: Candidate[] };
+  private validation?: PromiseWithResolvers<void>;
+  private recover = false;
+  private release() {
+    this.validation?.resolve();
+    this.validation = undefined;
+  }
+  private resumeOnline = () => {
+    if (
+      !this.recover ||
+      this.run ||
+      this.validation ||
+      !this.props.member ||
+      document.hidden ||
+      !this.state.resume
+    )
+      return;
+    this.recover = false;
+    if (!this.state.wifi && navigator.onLine) void this.start();
+  };
   // ファイル選択時にはバブリングしない change や cancel イベントも発生する。
   private fileChange = (event: Event) => {
     if (event.currentTarget instanceof HTMLInputElement)
@@ -157,12 +181,20 @@ export class Backup extends Component<Props, State> {
     window.removeEventListener("online", this.checkConnection);
     network()?.removeEventListener("change", this.checkConnection);
     this.run?.controller.abort();
+    this.release();
     this.scan = null;
   }
   componentDidUpdate(prev: Props) {
     const { member } = this.props;
-    if (!member || member === prev.member) return;
-    if (this.owner !== member) this.clear();
+    if (
+      !member ||
+      (member === prev.member &&
+        this.props.catalogId === prev.catalogId &&
+        this.props.generation === prev.generation)
+    )
+      return;
+    const same = this.session === sessionKey(this.props);
+    if (!same) this.clear();
     else if (
       !this.state.progress &&
       !this.dismissed &&
@@ -172,34 +204,33 @@ export class Backup extends Component<Props, State> {
         this.state.emptyFolder)
     )
       this.addition.current?.showModal();
-    if (this.owner !== member || !this.state.temporary) {
-      const pref = preference(member);
-      this.setState({ ...pref, ...connection(pref.wifi) });
-    }
     this.owner = member;
+    this.session = sessionKey(this.props);
+    const pref =
+      same && this.state.temporary
+        ? { wifi: this.state.wifi, temporary: true }
+        : preference(member);
+    if (same && this.state.wifi && (this.run || this.recover)) pref.wifi = true;
+    this.setState({ ...pref, ...connection(pref.wifi) }, () => {
+      if (!this.props.member) return;
+      this.checkConnection();
+      this.release();
+      this.resumeOnline();
+    });
   }
   clear(preserve = false) {
     this.addition.current?.close();
     this.settings.current?.close();
-    const active = this.run;
-    this.run = undefined;
-    active?.controller.abort();
     if (preserve) {
-      if (active)
-        this.setState(({ progress }) => ({
-          candidates: active.queue.map((c) =>
-            c.status === "処理中" ? { ...c, status: "一時停止" } : c,
-          ),
-          running: false,
-          stopping: "",
-          resume: true,
-          progress: progress && {
-            ...progress,
-            stage: "画面を離れたため中断しました。再開できます。",
-          },
-        }));
+      // 非表示中は転送を維持し、復帰時の一覧取得中だけ次の送信を待つ。
+      if (!document.hidden && this.run)
+        this.validation ??= Promise.withResolvers<void>();
       return;
     }
+    this.recover = false;
+    this.run?.controller.abort();
+    this.run = undefined;
+    this.release();
     this.dismissed = false;
     this.scan = null;
     for (const source of [this.files.current, this.directory.current])
@@ -264,7 +295,8 @@ export class Backup extends Component<Props, State> {
   };
   private checkConnection = () => {
     const status = connection(this.state.wifi);
-    if (this.run && status.blocked) {
+    if (this.run && status.blocked && !this.run.controller.signal.aborted) {
+      this.recover = document.hidden && !this.state.wifi && !navigator.onLine;
       this.run.controller.abort("connection");
       this.setState({ stopping: "接続が変わったため停止中…" });
     }
@@ -311,7 +343,7 @@ export class Backup extends Component<Props, State> {
     this.clear();
   };
   private choose = (source: HTMLInputElement | null) => {
-    this.openedBy = this.props.member;
+    this.openedBy = this.session;
     this.setState({
       scanning: "端末からのファイル一覧を待っています。まだ送信していません。",
     });
@@ -323,7 +355,7 @@ export class Backup extends Component<Props, State> {
   };
   private add = async (source: HTMLInputElement) => {
     const files = source.files;
-    const changed = this.openedBy && this.openedBy !== this.owner;
+    const changed = this.openedBy && this.openedBy !== this.session;
     this.openedBy = "";
     if (this.scan) return;
     if (!files || this.run || !this.owner || changed) {
@@ -391,7 +423,9 @@ export class Backup extends Component<Props, State> {
     const { candidates, wifi } = this.state;
     if (
       !member ||
-      member !== this.owner ||
+      this.session !== sessionKey(this.props) ||
+      !this.props.catalogId ||
+      !this.props.generation ||
       this.scan ||
       connection(wifi).blocked ||
       !candidates.some((c) => c.checked && !c.done)
@@ -400,6 +434,7 @@ export class Backup extends Component<Props, State> {
     const controller = new AbortController();
     // 転送処理専用の作業コピーを使い、React が保持する選択ファイルは変更しない。
     const queue = candidates.map((c) => ({ ...c }));
+    this.recover = false;
     this.run = { controller, queue };
     this.addition.current?.close();
     this.setState({ running: true, started: true, resume: false }, () =>
@@ -408,25 +443,33 @@ export class Backup extends Component<Props, State> {
     const stopped = await runBackup(
       queue,
       member,
+      this.props.generation,
       controller.signal,
-      this.checkConnection,
+      async () => {
+        while (this.validation && !controller.signal.aborted)
+          await this.validation.promise;
+        this.checkConnection();
+      },
       (progress) => {
         if (controller === this.run?.controller) this.setState({ progress });
       },
     );
     if (controller !== this.run?.controller) return;
     this.run = undefined;
-    if (!stopped && queue.some((c) => c.status === "完了"))
+    if (!document.hidden && !stopped && queue.some((c) => c.status === "完了"))
       this.props.onSaved();
-    this.setState({
-      candidates: queue,
-      running: false,
-      stopping: "",
-      resume: !!stopped,
-      offset: stopped
-        ? Math.floor(queue.indexOf(stopped) / pageSize) * pageSize
-        : this.state.offset,
-    });
+    this.setState(
+      {
+        candidates: queue,
+        running: false,
+        stopping: "",
+        resume: !!stopped,
+        offset: stopped
+          ? Math.floor(queue.indexOf(stopped) / pageSize) * pageSize
+          : this.state.offset,
+      },
+      this.resumeOnline,
+    );
     this.checkConnection();
   };
   private change = (checked: boolean, one?: Candidate) => {
@@ -440,7 +483,7 @@ export class Backup extends Component<Props, State> {
   };
   render() {
     const { member, local, children, refresh } = this.props;
-    const active = !!member && member === this.owner;
+    const active = !!member && sessionKey(this.props) === this.session;
     const {
       candidates,
       skipped,
@@ -474,7 +517,13 @@ export class Backup extends Component<Props, State> {
       }
     const end = Math.min(offset + pageSize, candidates.length);
     const complete = !!progress && !running && !resume;
-    const actionDisabled = running ? !!stopping : !selected || blocked || busy;
+    const actionDisabled = running
+      ? !!stopping
+      : !selected ||
+        blocked ||
+        busy ||
+        !this.props.generation ||
+        !this.props.catalogId;
     const processed = progress ? progress.saved + progress.duplicates : 0;
     return (
       <>
@@ -651,7 +700,7 @@ export class Backup extends Component<Props, State> {
               {(!progress || running || resume) && (
                 <p id="destination">
                   {local && "合成データのみ。"}
-                  処理中はこの画面を開いたままにしてください。
+                  別アプリの使用中は転送が止まることがあります。終了・再読み込み後は同じファイルを選び直してください。
                 </p>
               )}
               <p

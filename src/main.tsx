@@ -242,6 +242,7 @@ function Thumbnail({
 type Page = {
   period: string;
   catalogId?: string;
+  generation: string;
   member: string;
   local: boolean;
   items: Media[];
@@ -400,6 +401,9 @@ function App() {
           (storage !== "local" && storage !== "b2")
         )
           throw Error();
+        const generation = result.headers.get("X-Photo-Generation") ?? "";
+        const current = previous ?? replace;
+        if (current && current.generation !== generation) throw Error();
         const id = result.headers.get("X-Photo-Catalog-Id");
         const catalogId =
           result.status === 200 && id && /^[0-9a-f]{64}$/.test(id)
@@ -419,6 +423,7 @@ function App() {
         setPage({
           period,
           catalogId,
+          generation,
           member,
           local: storage === "local",
           cursor: result.headers.get("X-Next") ?? "",
@@ -435,11 +440,21 @@ function App() {
   );
   useLayoutEffect(() => {
     // ブラウザがページのスナップショットを取る前に、非公開の内容を同期的に取り除く。
+    let waiting = false;
     const visibility = () =>
       flushSync(() => {
-        void load({ preserve: true });
+        waiting = !document.hidden && !navigator.onLine;
+        if (waiting) clear(true);
+        else void load({ preserve: true });
       });
-    const hide = () => flushSync(() => clear());
+    const online = () => {
+      if (waiting) visibility();
+    };
+    const hide = () => {
+      waiting = false;
+      flushSync(() => clear());
+    };
+    window.addEventListener("online", online);
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("pagehide", hide);
     void load({ preserve: true });
@@ -447,6 +462,7 @@ function App() {
       pending.current?.abort();
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("pagehide", hide);
+      window.removeEventListener("online", online);
     };
   }, [clear, load]);
   useLayoutEffect(() => {
@@ -547,6 +563,7 @@ function App() {
     <Backup
       ref={backup}
       catalogId={page?.catalogId}
+      generation={page?.generation ?? ""}
       member={page?.member ?? ""}
       local={page?.local ?? false}
       refresh={refresh}

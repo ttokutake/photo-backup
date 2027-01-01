@@ -104,6 +104,9 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
     digest(["photo-account-v1", env.AUD, account]),
   ]);
   const headersIn = new Headers({ "X-Owner": slot, "X-Subject": subject });
+  const generation = request.headers.get("X-Photo-Generation");
+  if (write && generation !== null)
+    headersIn.set("X-Photo-Generation", generation);
   if (env.SHARE_EPOCH) headersIn.set("X-Share-Epoch", env.SHARE_EPOCH);
   const length = request.headers.get("content-length");
   if (length !== null) headersIn.set("content-length", length);

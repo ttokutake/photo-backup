@@ -174,32 +174,182 @@ test("slow upload, error and duplicate show distinct counts and keep controls vi
   );
   expect(attempts).toBe(3);
 });
-test("background interruption only restores to the same member, never auto-restarts", async ({
-  page,
-}) => {
-  await setup(page, "wifi");
+function visibility(page: Page, hidden: boolean) {
+  return page.evaluate((value) => {
+    Object.defineProperty(document, "hidden", { configurable: true, value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+}
+function online(page: Page, value: boolean) {
+  return page.evaluate((on) => {
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: on,
+    });
+    window.dispatchEvent(new Event(on ? "online" : "offline"));
+  }, value);
+}
+async function holdReceipt(page: Page) {
   const gate = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
   await page.route("**/api/uploads", async (route) => {
+    ready.resolve();
     await gate.promise;
-    await route.abort().catch(() => {});
+    await route.continue().catch(() => {});
   });
   await page.locator("#files").setInputFiles(jpeg);
   await page.locator("#begin").click();
-  await expect(page.locator("#stage")).toContainText("照合中");
-  const resume = () =>
-    page.evaluate(() => {
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-  await resume();
-  gate.resolve();
-  await expect(page.locator("#stage")).toContainText("中断");
-  await expect(page.locator("#begin")).toHaveText("再開");
-  await page.setExtraHTTPHeaders({ "x-scenario": "b" });
-  await resume();
-  await expect(page.locator("#pick")).toBeEnabled();
-  await expect(page.locator("#backup")).toBeHidden();
+  await ready.promise;
+  return gate.resolve;
+}
+test("hidden transfer finishes without private UI or background list requests", async ({
+  page,
+}) => {
+  await setup(page);
+  let lists = 0;
+  const writes: string[] = [];
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname === "/api/media") lists++;
+    if (r.method() !== "GET") writes.push(r.url().split("/").pop() || "");
+  });
+  const release = await holdReceipt(page);
+  await visibility(page, true);
+  await expect(
+    page.locator("img,#transfer,#catalog,#candidates label"),
+  ).toHaveCount(0);
+  const done = page.waitForResponse("**/api/uploads/*/finish");
+  release();
+  expect((await done).ok()).toBe(true);
   await expect(page.locator("#current")).toBeEmpty();
+  expect(lists).toBe(0);
+  await visibility(page, false);
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%");
+  await expect(page.locator("section img")).toHaveCount(4);
+  expect(lists).toBe(1);
+  expect(writes).toEqual(["uploads", "0", "finish"]);
 });
+for (const scenario of ["b", "expired", "catalog", "same"])
+  test(`resume checks session before next part: ${scenario}`, async ({
+    page,
+  }) => {
+    await setup(page);
+    const writes: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "PUT") writes.push(r.url().split("/").pop() || "");
+    });
+    const release = await holdReceipt(page);
+    await visibility(page, true);
+    const gate = Promise.withResolvers<void>();
+    await page.route("**/api/media", async (route) => {
+      await gate.promise;
+      const req = route.request();
+      const response = await route.fetch({
+        headers: {
+          ...req.headers(),
+          "x-scenario":
+            scenario === "b" || scenario === "expired" ? scenario : "a",
+        },
+      });
+      const headers = response.headers();
+      if (scenario === "catalog")
+        headers["x-photo-catalog-id"] = "1".repeat(64);
+      await route.fulfill({ response, headers });
+    });
+    await visibility(page, false);
+    const receipt = page.waitForResponse("**/api/uploads");
+    release();
+    expect((await receipt).ok()).toBe(true);
+    await expect(page.locator("#loadingTiles")).toBeVisible();
+    expect(writes).toEqual([]);
+    gate.resolve();
+    if (scenario === "same") {
+      await expect(page.locator("#stage")).toHaveText("処理完了 100%");
+      expect(writes).toEqual(["0", "finish"]);
+    } else {
+      if (scenario === "expired")
+        await expect(page.locator("#retry")).toBeVisible();
+      else await expect(page.locator("#pick")).toBeEnabled();
+      await expect(page.locator("#transfer,#candidates label")).toHaveCount(0);
+      expect(writes).toEqual([]);
+    }
+  });
+test("hidden reservation from before reset cannot write to the new generation", async ({
+  page,
+  baseURL,
+}) => {
+  const space = { "x-test-space": `trial-${randomUUID()}` };
+  await page.setExtraHTTPHeaders(space);
+  await page.goto("/");
+  await expect(page.locator("#pick")).toBeEnabled();
+  const release = await holdReceipt(page);
+  await visibility(page, true);
+  const reset = await page.request.post("/api/trial-reset", {
+    headers: { ...space, origin: String(baseURL), "x-photo-member": "a" },
+  });
+  expect(reset.status()).toBe(204);
+  const receipt = page.waitForResponse("**/api/uploads");
+  release();
+  expect((await receipt).status()).toBe(403);
+  await visibility(page, false);
+  await expect(page.locator("#pick")).toBeEnabled();
+  await expect(
+    page.locator("#transfer,section img,#candidates label"),
+  ).toHaveCount(0);
+});
+test("hidden offline interruption resumes from confirmed part after foreground authentication", async ({
+  page,
+}) => {
+  await setup(page);
+  const parts: string[] = [];
+  const gate = Promise.withResolvers<void>();
+  await page.route("**/api/uploads/*/*", async (route) => {
+    parts.push(route.request().url().split("/").pop() || "");
+    if (parts.length === 2) {
+      await gate.promise;
+      await route.abort().catch(() => {});
+    } else await route.continue();
+  });
+  const buffer = Buffer.concat([
+    readFileSync("tests/fixtures/dune.mp4"),
+    Buffer.alloc(block),
+  ]);
+  await page
+    .locator("#files")
+    .setInputFiles({ name: "film.mp4", mimeType: "video/mp4", buffer });
+  await page.locator("#begin").click();
+  await expect.poll(() => parts.length, { timeout: 12000 }).toBe(2);
+  await visibility(page, true);
+  await online(page, false);
+  gate.resolve();
+  await visibility(page, false);
+  await expect(page.locator("#loadingTiles")).toBeVisible();
+  expect(parts).toEqual(["0", "1"]);
+  await online(page, true);
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%", {
+    timeout: 12000,
+  });
+  expect(parts).toEqual(["0", "1", "1", "finish"]);
+});
+for (const mode of ["wifi", "manual"])
+  test(`return respects pause: ${mode}`, async ({ page }) => {
+    await setup(page, "wifi");
+    if (mode === "wifi") await enableWifi(page);
+    let writes = 0;
+    page.on("request", (r) => {
+      if (r.method() !== "GET") writes++;
+    });
+    const release = await holdReceipt(page);
+    if (mode === "manual") await page.locator("#transferAction").click();
+    await visibility(page, true);
+    if (mode === "wifi") {
+      await change(page, "cellular");
+      await change(page, "wifi");
+    }
+    release();
+    await visibility(page, false);
+    await expect(page.locator("#transferAction")).toHaveText("再開");
+    expect(writes).toBe(1);
+  });
 
 test("closing the page then reselecting sends only the unfinished suffix", async ({
   page,

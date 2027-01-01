@@ -93,7 +93,12 @@ export class Household extends DurableObject<Bindings> {
       );
       return empty(reset.toArray().length === 1 ? 204 : 409);
     }
-    const stamp = bind(this.sql, owner, subject);
+    const stamp = bind(
+      this.sql,
+      owner,
+      subject,
+      req.headers.get("X-Photo-Generation"),
+    );
     if (!stamp) return empty(403);
     // 稼働中も Data Studio で初期化できるため、共有権限や本人の紐付けをキャッシュしない。
     const epoch = req.headers.get("X-Share-Epoch");
@@ -158,7 +163,7 @@ export class Household extends DurableObject<Bindings> {
             };
           return media;
         });
-        const headers = new Headers();
+        const headers = new Headers({ "X-Photo-Generation": stamp });
         const last = page.at(-1);
         if (rows.length > 48 && last)
           headers.set("X-Next", `${rows[47].sortKey}|${last.id}`);
