@@ -121,14 +121,29 @@
     top: 0;
     z-index: 1;
     background: var(--soft);
-    padding: 0 6px;
+    padding: 6px 10px;
     font-size: 14px;
-    flex-wrap: wrap;
   }
   div:where(#selection) button {
-    padding: 0 6px;
+    padding-inline: clamp(8px, 3vw, 16px);
+    border: 1px solid #ccb6c2;
+    color: var(--ink);
+    background: white;
+    white-space: nowrap;
+  }
+  #selection .share {
+    background: var(--rose);
+    border-color: var(--rose);
+    color: white;
+  }
+  :where(#selection) .remove {
+    color: #9c1f35;
+    background: #fff5f6;
+    border-color: #d992a1;
   }
   #selection output {
+    margin-inline-end: auto;
+    overflow-wrap: anywhere;
     font-weight: 700;
   }
   :where(#library > p:empty) {
@@ -711,10 +726,6 @@
     #preview footer :is(a, button) {
       padding-inline: 2px;
     }
-  }
-  #selection button.remove {
-    color: #9c1f35;
-    background: #ffe4ea;
   }
   #gallery button span {
     color: var(--ink);

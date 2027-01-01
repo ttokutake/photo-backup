@@ -813,10 +813,15 @@ function App() {
       </dialog>
       {message && <p role="status">{message}</p>}
       <div className="toolbar" id="selection" hidden={!chosen}>
-        <button type="button" onClick={() => choose(undefined)}>
-          選択終了
-        </button>
         <output>{chosen?.size ?? 0}件選択中</output>
+        <button
+          className="share"
+          type="button"
+          disabled={!shareable.length || !page?.generation || loading}
+          onClick={shareSelected}
+        >
+          共有
+        </button>
         {selected.length > 0 && selected.every((item) => item.mine) && (
           <button
             type="button"
@@ -826,12 +831,8 @@ function App() {
             削除
           </button>
         )}
-        <button
-          type="button"
-          disabled={!shareable.length || !page?.generation || loading}
-          onClick={shareSelected}
-        >
-          共有
+        <button type="button" onClick={() => choose(undefined)}>
+          選択終了
         </button>
       </div>
       <nav aria-label="表示する項目" hidden={!!chosen}>
