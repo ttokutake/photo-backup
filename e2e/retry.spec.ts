@@ -256,3 +256,65 @@ test("a regressed receipt never authorizes an automatic resend", async ({
   await expect(page.locator("#begin")).toHaveText("再開", { timeout: 10000 });
   expect(writes).toEqual(["uploads", "0", "finish", "uploads"]);
 });
+
+for (const status of [503, 403, 200, 0])
+  test(`非表示中の応答 ${status} と復帰後の再開上限`, async ({ page }) => {
+    await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+    await pick(page);
+    await page.evaluate((status) => {
+      const writes: string[] = [];
+      Reflect.set(window, "writes", writes);
+      const send = window.fetch;
+      window.fetch = async (url, options) => {
+        if (!String(url).startsWith("/api/uploads")) return send(url, options);
+        writes.push(String(url).split("/").pop() ?? "");
+        if (writes.length === 2) {
+          const result = await send(url, options);
+          await result.arrayBuffer();
+          Object.defineProperty(document, "hidden", {
+            configurable: true,
+            value: true,
+          });
+          document.dispatchEvent(new Event("visibilitychange"));
+          if (status === 0) throw new TypeError("lost");
+          return new Response("?", {
+            status,
+            headers: { "Retry-After": "10" },
+          });
+        }
+        if (status === 503 && writes.length > 2)
+          return new Response(null, { status });
+        return send(url, options);
+      };
+    }, status);
+    const writes = () => page.evaluate(() => Reflect.get(window, "writes"));
+    await page.locator("#begin").click();
+    await expect.poll(() => page.evaluate(() => document.hidden)).toBe(true);
+    await page.clock.fastForward(status === 503 ? 9000 : 60000);
+    expect(await writes()).toEqual(["uploads", "0"]);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: false,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    if (status === 503) {
+      await expect(page.locator("#stage")).toContainText("10秒後");
+      expect(await writes()).toEqual(["uploads", "0"]);
+      await page.clock.fastForward(1000);
+    }
+    if (status === 0)
+      await expect(page.locator("#stage")).toHaveText("処理完了 100%");
+    else await expect(page.locator("#transferAction")).toHaveText("再開");
+    await page.clock.fastForward(60000);
+    expect(await writes()).toEqual([
+      "uploads",
+      "0",
+      ...(status === 0
+        ? ["uploads", "finish"]
+        : status === 503
+          ? ["uploads"]
+          : []),
+    ]);
+  });

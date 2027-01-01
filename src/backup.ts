@@ -152,9 +152,7 @@ async function upload(
   for (let attempt = 0; ; attempt++) {
     try {
       // 成否不明の PUT を再送する前に、必ず所有者の受領記録を読み直す。
-      describe(
-        attempt ? "再試行 ・ 保存状況を確認中" : "保存済みの原本と照合中",
-      );
+      describe(attempt ? "再試行 ・ 保存状況を確認中" : "保存済み分と照合中");
       const start = await send("/api/uploads", manifest, "POST");
       signal.throwIfAborted();
       if (
@@ -176,9 +174,9 @@ async function upload(
       const base = `/api/uploads/${id}/`;
       for (let i = start.next; i < hashes.length; i++) {
         const offset = i * block;
-        describe(
-          `送信中 ・ ${size(file.size)}（${i + 1}/${hashes.length}分割）`,
-        );
+        const part =
+          hashes.length > 1 ? `（${i + 1}/${hashes.length}分割）` : "";
+        describe(`送信中 ・ ${size(file.size)}${part}`);
         pending = i;
         const receipt = await send(
           base + i,
@@ -240,25 +238,32 @@ export async function runBackup(
   who: string,
   generation: string,
   signal: AbortSignal,
-  beforeSend: () => Promise<void>,
+  beforeSend: (recovering: boolean) => Promise<AbortSignal>,
   report: (progress: Progress) => void,
   save: (record: Checkpoint) => Promise<void>,
 ) {
+  let recovery: "available" | "waiting" | "used" = "available";
+  let resumedFile = false;
   const send = async (
     path: string,
     body: BodyInit,
     method = "PUT",
   ): Promise<Receipt> => {
-    if (!signal.aborted) await beforeSend();
+    const transport = await beforeSend(recovery === "waiting");
     signal.throwIfAborted();
+    if (recovery === "waiting") {
+      recovery = "used";
+      resumedFile = true;
+    }
+    let result: Response | undefined;
     try {
-      const result = await fetch(path, {
+      result = await fetch(path, {
         method,
         body,
         headers: { "X-Photo-Member": who, "X-Photo-Generation": generation },
         // ログインへのリダイレクトを一時的な通信障害と誤認しない。
         redirect: "manual",
-        signal,
+        signal: transport,
       });
       if ([408, 429, 500, 502, 503, 504].includes(result.status))
         throw new TransientFailure(result.headers.get("Retry-After"));
@@ -271,8 +276,21 @@ export async function runBackup(
       return await result.json();
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof TypeError) throw new TransientFailure();
-      throw error;
+      // 非表示中の一時障害だけ、次の受領照合を前景復帰まで保留する。
+      // 復帰後の再試行にも失敗したら、再び自動で送らない。
+      const offline = transport.reason === "offline" && !result;
+      if (
+        !(error instanceof TransientFailure) &&
+        !(error instanceof TypeError && !result) &&
+        !offline
+      )
+        throw error;
+      if (resumedFile) throw Error("resume");
+      if (document.hidden || offline) {
+        if (recovery !== "available") throw Error("resume");
+        recovery = "waiting";
+      }
+      throw error instanceof TransientFailure ? error : new TransientFailure();
     }
   };
   const chosen = candidates.filter((c) => c.checked && !c.done);
@@ -355,6 +373,7 @@ export async function runBackup(
         (confirmed) => save({ ...record, confirmed }),
       );
       signal.throwIfAborted();
+      resumedFile = false;
       c.done = true;
       c.checked = false;
       delete c.hashes;
@@ -372,14 +391,14 @@ export async function runBackup(
           : "未完了";
       stage =
         signal.reason === "connection"
-          ? "接続が変わったため中断しました。接続後に再開を押してください。"
+          ? "接続変更で中断。再接続後に「再開」を押してください。"
           : signal.aborted
             ? "一時停止しました"
             : c.status === "容量不足"
-              ? "容量不足のため停止しました"
+              ? "容量不足で停止しました"
               : error instanceof TransientFailure
-                ? "自動再試行を停止しました。時間をおいて再開してください。"
-                : "処理に失敗しました。接続やファイルを確認してください。";
+                ? "自動再試行を停止。時間をおいて再開してください。"
+                : "失敗しました。接続やファイルを確認してください。";
       update(signal.aborted ? 0 : 1);
 
       return c;

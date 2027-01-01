@@ -1,4 +1,11 @@
-import { Component, createRef, type ReactNode, useRef, useState } from "react";
+import {
+  Component,
+  createRef,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { fingerprint, maxFile } from "../shared/backup";
 import {
@@ -21,14 +28,14 @@ function connection(wifi: boolean) {
   const type = network()?.type;
   const blocked = !navigator.onLine || (wifi && type !== "wifi");
   const notice = !navigator.onLine
-    ? "オフラインです。接続後に操作してください。"
+    ? "オフラインです。接続してください。"
     : !wifi
-      ? "Wi-Fi 制限なし ・ モバイル通信料にご注意ください。"
+      ? "モバイル通信料にご注意ください。"
       : type === "wifi"
-        ? "Wi-Fi 接続を確認しました。"
+        ? "Wi-Fi 接続中"
         : !type || type === "unknown"
-          ? "Wi-Fi を確認できないため送信を停止しています。端末のモバイルデータ通信をオフにしてから制限を解除してください。"
-          : "Wi-Fi 未接続のため送信できません。";
+          ? "Wi-Fi を確認できないため停止中。端末のモバイル通信をオフにしてから制限を解除してください。"
+          : "送信には Wi-Fi 接続が必要です。";
   return { blocked, notice };
 }
 function preferenceKey(member: string) {
@@ -43,6 +50,33 @@ function preference(member: string) {
   } catch {
     return { wifi: true, temporary: true };
   }
+}
+
+// 転送中かつ再認証済みの画面だけで要求する。非対応・拒否時も転送を続ける。
+function KeepAwake() {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (document.hidden || !navigator.wakeLock) return;
+    let disposed = false;
+    let lock: WakeLockSentinel | undefined;
+    const release = () => void lock?.release().catch(() => {});
+    const lost = () => setHeld(false);
+    void navigator.wakeLock
+      .request("screen")
+      .then((sentinel) => {
+        lock = sentinel;
+        if (disposed || document.hidden) return release();
+        lock.addEventListener("release", lost);
+        setHeld(!lock.released);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      lock?.removeEventListener("release", lost);
+      release();
+    };
+  }, []);
+  return held ? <small> ・ 自動スリープ防止中</small> : null;
 }
 
 function CatalogId({ id }: { id: string }) {
@@ -166,26 +200,16 @@ export class Backup extends Component<Props, State> {
   private openedBy = "";
   private owner = "";
   private session = "";
-  private run?: { controller: AbortController; queue: Candidate[] };
+  private run?: {
+    controller: AbortController;
+    transport: AbortController;
+    queue: Candidate[];
+  };
   private validation?: PromiseWithResolvers<void>;
-  private recover = false;
   private release() {
     this.validation?.resolve();
     this.validation = undefined;
   }
-  private resumeOnline = () => {
-    if (
-      !this.recover ||
-      this.run ||
-      this.validation ||
-      !this.props.member ||
-      document.hidden ||
-      !this.state.resume
-    )
-      return;
-    this.recover = false;
-    if (!this.state.wifi && navigator.onLine) void this.start();
-  };
   // ファイル選択時にはバブリングしない change や cancel イベントも発生する。
   private fileChange = (event: Event) => {
     if (event.currentTarget instanceof HTMLInputElement)
@@ -262,12 +286,11 @@ export class Backup extends Component<Props, State> {
       same && this.state.temporary
         ? { wifi: this.state.wifi, temporary: true }
         : preference(member);
-    if (same && this.state.wifi && (this.run || this.recover)) pref.wifi = true;
+    if (same && this.state.wifi && this.run) pref.wifi = true;
     this.setState({ ...pref, ...connection(pref.wifi) }, () => {
       if (!this.props.member) return;
       this.checkConnection();
       this.release();
-      this.resumeOnline();
     });
   }
   clear(preserve = false) {
@@ -295,7 +318,6 @@ export class Backup extends Component<Props, State> {
         this.validation ??= Promise.withResolvers<void>();
       return;
     }
-    this.recover = false;
     this.run?.controller.abort();
     this.run = undefined;
     this.release();
@@ -331,7 +353,7 @@ export class Backup extends Component<Props, State> {
         action: "初期化する",
         danger: true,
         message:
-          "試用目録の保存記録・予約・使用量・共有・本人登録をすべて消します。保存先の原本は残りますが、アプリからは開けなくなります。他の端末での操作を止めてから初期化してください。",
+          "先に他の端末での操作を止めてください。保存記録・予約・使用量・共有・本人登録を消します。原本は残りますが、アプリから開けなくなります。",
       })) ||
       !this.settings.current?.open ||
       this.state.started ||
@@ -348,8 +370,7 @@ export class Backup extends Component<Props, State> {
       });
       if (response.status === 409) {
         this.setState({
-          resetNotice:
-            "本人だけが登録された試用目録で、転送中でないときに初期化できます。",
+          resetNotice: "本人だけが登録され、転送中でない場合に初期化できます。",
         });
         return;
       }
@@ -377,9 +398,14 @@ export class Backup extends Component<Props, State> {
   private checkConnection = () => {
     const status = connection(this.state.wifi);
     if (this.run && status.blocked && !this.run.controller.signal.aborted) {
-      this.recover = document.hidden && !this.state.wifi && !navigator.onLine;
-      this.run.controller.abort("connection");
-      this.setState({ stopping: "接続が変わったため停止中…" });
+      if (document.hidden && !this.state.wifi && !navigator.onLine) {
+        // 通信だけ止め、同じ処理の受領記録と再試行の待ち時間を維持する。
+        this.validation ??= Promise.withResolvers<void>();
+        this.run.transport.abort("offline");
+      } else {
+        this.run.controller.abort("connection");
+        this.setState({ stopping: "接続が変わったため停止中…" });
+      }
     }
     if (
       this.state.blocked !== status.blocked ||
@@ -393,8 +419,7 @@ export class Backup extends Component<Props, State> {
       (!(await this.ask({
         title: "Wi-Fi 制限を解除しますか？",
         action: "解除する",
-        message:
-          "Wi-Fi 制限を解除するとモバイル通信料がかかる場合があります。この端末だけに適用します。",
+        message: "この端末でモバイル通信料がかかる場合があります。",
       })) ||
         !this.settings.current?.open ||
         !!this.run)
@@ -433,7 +458,7 @@ export class Backup extends Component<Props, State> {
   private choose = (source: HTMLInputElement | null) => {
     this.openedBy = this.session;
     this.setState({
-      scanning: "端末からのファイル一覧を待っています。まだ送信していません。",
+      scanning: "ファイル選択中 ・ 未送信",
     });
     source?.click();
   };
@@ -573,8 +598,11 @@ export class Backup extends Component<Props, State> {
     const controller = new AbortController();
     // 転送処理専用の作業コピーを使い、React が保持する選択ファイルは変更しない。
     const queue = candidates.map((c) => ({ ...c }));
-    this.recover = false;
-    this.run = { controller, queue };
+    const run = { controller, queue, transport: new AbortController() };
+    controller.signal.addEventListener("abort", () => run.transport.abort(), {
+      once: true,
+    });
+    this.run = run;
     this.addition.current?.close();
     this.setState(
       { checkpoint: undefined, running: true, started: true, resume: false },
@@ -585,10 +613,19 @@ export class Backup extends Component<Props, State> {
       member,
       this.props.generation,
       controller.signal,
-      async () => {
-        while (this.validation && !controller.signal.aborted)
-          await this.validation.promise;
+      async (recovering) => {
+        controller.signal.throwIfAborted();
+        if (recovering && document.hidden)
+          this.validation ??= Promise.withResolvers<void>();
         this.checkConnection();
+        while (this.validation) {
+          await this.validation.promise;
+          controller.signal.throwIfAborted();
+          this.checkConnection();
+        }
+        controller.signal.throwIfAborted();
+        if (run.transport.signal.aborted) run.transport = new AbortController();
+        return run.transport.signal;
       },
       (progress) => {
         if (controller === this.run?.controller) this.setState({ progress });
@@ -600,18 +637,15 @@ export class Backup extends Component<Props, State> {
     this.run = undefined;
     if (!document.hidden && !stopped && queue.some((c) => c.status === "完了"))
       this.props.onSaved();
-    this.setState(
-      {
-        candidates: queue,
-        running: false,
-        stopping: "",
-        resume: !!stopped,
-        offset: stopped
-          ? Math.floor(queue.indexOf(stopped) / pageSize) * pageSize
-          : this.state.offset,
-      },
-      this.resumeOnline,
-    );
+    this.setState({
+      candidates: queue,
+      running: false,
+      stopping: "",
+      resume: !!stopped,
+      offset: stopped
+        ? Math.floor(queue.indexOf(stopped) / pageSize) * pageSize
+        : this.state.offset,
+    });
     this.checkConnection();
   };
   private change = (checked: boolean, one?: Candidate) => {
@@ -779,11 +813,6 @@ export class Backup extends Component<Props, State> {
                 閉じる
               </button>
             </div>
-            {!panel && !scanning && (
-              <p>
-                端末で写真やフォルダを選んでください。選んだ中から、まだ保存していないものだけをバックアップします。
-              </p>
-            )}
             <div
               className={panel ? "compact" : "methods"}
               hidden={!!progress || running}
@@ -882,9 +911,7 @@ export class Backup extends Component<Props, State> {
                     : `候補 ${selected}件 ・ ${size(bytes)}`}
                 </p>
                 {!progress && !!available && (
-                  <p id="matching">
-                    開始後に内容を照合し、保存済みのものはスキップします。新規の写真・動画は自分だけに表示されます。
-                  </p>
+                  <p id="matching">保存済みはスキップ。新規分は非公開。</p>
                 )}
                 <div id="details" hidden={!progress}>
                   <progress
@@ -903,6 +930,7 @@ export class Backup extends Component<Props, State> {
                   </p>
                   <div id="current">{progress?.current}</div>
                   <strong id="stage">{stopping || progress?.stage}</strong>
+                  {running && !stopping && <KeepAwake />}
                 </div>
                 <div className="toolbar">
                   {" "}
@@ -924,7 +952,7 @@ export class Backup extends Component<Props, State> {
               {(!progress || running || resume) && (
                 <p id="destination">
                   {local && "合成データのみ。"}
-                  別アプリの使用中は転送が止まることがあります。終了・再読み込み後は同じファイルを選び直してください。
+                  アプリ切替で中断する場合があります。終了・再読込後は同じファイルを再選択。
                 </p>
               )}
               <p
@@ -932,7 +960,7 @@ export class Backup extends Component<Props, State> {
                 hidden={!skipped && !emptyFolder}
                 aria-live="polite"
               >
-                {emptyFolder && "選んだフォルダにファイルがありません。"}
+                {emptyFolder && "ファイルがありません。"}
                 {skipped > 0 &&
                   `対象外 ${skipped}件（非対応形式・空・15 GB超）`}
               </p>
@@ -1091,7 +1119,7 @@ export class Backup extends Component<Props, State> {
             />
             Wi-Fi 接続時のみ送信
           </label>
-          <p>このブラウザで自分のバックアップにのみ適用します。</p>
+          <p>このブラウザで自分にのみ適用。</p>
           <p id="networkStatus" aria-live="polite">
             {warning}
           </p>
