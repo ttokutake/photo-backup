@@ -1,3 +1,4 @@
+export const retention = 7 * 86400000;
 // 既存の保存日は撮影日不明の中でのみ並び順に使う。
 export const calendarKey =
   "coalesce('1'||substr(json_extract(data,'$.captured'),1,19),'0'||json_extract(data,'$.date'))";
@@ -79,6 +80,21 @@ function schema(sql: SqlStorage) {
     slot TEXT PRIMARY KEY NOT NULL CHECK(slot IN ('a','b')),
     subject TEXT NOT NULL UNIQUE,
     stamp TEXT NOT NULL)`);
+  // 時刻のない旧予約は移行時点から丸七日間保護する。
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS expiry(id TEXT PRIMARY KEY, due INTEGER NOT NULL, cleaning INTEGER NOT NULL DEFAULT 0)",
+  );
+  sql.exec("CREATE INDEX IF NOT EXISTS by_expiry ON expiry(due)");
+  sql.exec(
+    "INSERT OR IGNORE INTO expiry(id,due) SELECT id,? FROM media WHERE ready=0",
+    Date.now() + retention,
+  );
+  sql.exec(`CREATE TRIGGER IF NOT EXISTS forget_expiry AFTER DELETE ON media BEGIN
+    DELETE FROM expiry WHERE id=OLD.id;
+  END`);
+  sql.exec(`CREATE TRIGGER IF NOT EXISTS finished AFTER UPDATE OF ready ON media WHEN NEW.ready=1 BEGIN
+    DELETE FROM expiry WHERE id=NEW.id;
+  END`);
   // Data Studio は文ごとに別のリクエストを送る。明示的な 1 コマンドで
   // 目録全体を消去し、失敗時は一切変更を残さない。
   sql.exec(`CREATE TABLE IF NOT EXISTS catalog_reset(

@@ -170,6 +170,193 @@ async function exercise(storage, open) {
     restarted,
   };
 }
+// 合成の時計と S3 応答だけで期限境界・クラッシュ後の再試行を確認する。
+async function expiry(storage, open) {
+  const { sql } = storage;
+  const day = 86400000;
+  const now = Date.now();
+  const check = (ok, name) => {
+    if (!ok) throw Error(name);
+  };
+  let reply = () => {
+    throw Error("unexpected S3");
+  };
+  const env = {
+    B2_BUCKET: "local-fixtures",
+    B2_REGION: "us-west-004",
+    B2_KEY_ID: crypto.randomUUID(),
+    B2_APPLICATION_KEY: crypto.randomUUID(),
+    OBJECTS: { fetch: (r) => reply(r) },
+  };
+  const app = open(env);
+  const reserve = async (bytes = 10) => {
+    const body = JSON.stringify({
+      title: "a.jpg",
+      bytes,
+      type: "image/jpeg",
+      hashes: Array(Math.ceil(bytes / 8388608)).fill("a".repeat(64)),
+    });
+    return app.fetch(
+      new Request("https://test.invalid/api/uploads", {
+        method: "POST",
+        headers: {
+          "X-Owner": "a",
+          "X-Subject": "a".repeat(64),
+          "X-Share-Epoch": "initial",
+          "Content-Length": String(body.length),
+        },
+        body,
+      }),
+    );
+  };
+  const pending = () =>
+    sql.exec("SELECT count(*) AS n FROM media WHERE ready=0").one().n;
+  const used = () => sql.exec("SELECT used FROM usage").one().used;
+  const due = () => sql.exec("SELECT due FROM expiry").one().due;
+  const advance = () => sql.exec("UPDATE expiry SET due=?", Date.now() - 1);
+  const state = (values) =>
+    sql.exec(
+      "UPDATE media SET pending=json_patch(pending,?) WHERE ready=0",
+      JSON.stringify(values),
+    );
+  const { id } = await (await reserve()).json();
+  check(
+    due() >= now + 7 * day && (await storage.getAlarm()) >= now + 7 * day,
+    "deadline",
+  );
+  sql.exec("DELETE FROM expiry");
+  open(env);
+  check(due() >= now + 7 * day, "legacy");
+  advance();
+  await reserve();
+  await app.alarm();
+  check(pending() === 1 && due() >= now + 7 * day, "renewed");
+  sql.exec(
+    "UPDATE media SET ready=1,recipient='partner',pending=NULL,reserved=10 WHERE id=?",
+    id,
+  );
+  await app.alarm();
+  check(!pending() && used() === 10, "ready");
+  await reserve(11);
+  advance();
+  await app.alarm();
+  check(!pending() && used() === 10, "empty");
+  const multi = 8388609;
+  await reserve(multi);
+  state({ uploadId: "example" });
+  advance();
+  // 不明な404と、取消後に想定外の完成品がある場合は、どちらも解放しない。
+  reply = () => new Response(null, { status: 404 });
+  await app.alarm();
+  check(pending() === 1 && due() >= now + day, "unknown 404");
+  advance();
+  const identity = JSON.parse(
+    sql.exec("SELECT data FROM media WHERE ready=0").one().data,
+  ).identity;
+  reply = (r) =>
+    r.method === "DELETE"
+      ? new Response(null, { status: 204 })
+      : new Response(null, {
+          headers: {
+            "content-length": String(multi),
+            "x-amz-meta-identity": identity,
+          },
+        });
+  await app.alarm();
+  check(pending() === 1 && due() >= now + day, "unexpected completion");
+  advance();
+  let busy;
+  reply = async (r) => {
+    if (r.method === "DELETE") {
+      busy = (await reserve(multi)).status;
+      return new Response("<Error><Code>NoSuchUpload</Code></Error>", {
+        status: 404,
+      });
+    }
+    return new Response(null, { status: 403 });
+  };
+  await app.alarm();
+  check(
+    busy === 409 && pending() === 1 && due() >= now + day && used() > multi,
+    "ambiguous",
+  );
+  advance();
+  reply = (r) =>
+    new Response(
+      r.method === "DELETE" ? "<Error><Code>NoSuchUpload</Code></Error>" : null,
+      { status: 404 },
+    );
+  await app.alarm();
+  check(!pending() && used() === 10, "abort");
+  for (const multipart of [false, true]) {
+    const bytes = multipart ? multi : 11;
+    const { id } = await (await reserve(bytes)).json();
+    state({
+      ...(multipart
+        ? { uploadId: "done", completing: true }
+        : { putting: true }),
+      thumbnail: 3,
+    });
+    advance();
+    const identity = JSON.parse(
+      sql.exec("SELECT data FROM media WHERE ready=0").one().data,
+    ).identity;
+    const prefix = `photo-backup/v1/${id}`;
+    const keys = new Set([`${prefix}.jpg`, `${prefix}-thumb.jpg`]);
+    let permit = false;
+    reply = (r) => {
+      const url = new URL(r.url);
+      const key = url.pathname.slice("/local-fixtures/".length);
+      if (url.searchParams.has("uploadId"))
+        return new Response("<Error><Code>NoSuchUpload</Code></Error>", {
+          status: 404,
+        });
+      if (r.method === "HEAD")
+        return keys.has(key)
+          ? new Response(null, {
+              headers: {
+                "content-length": String(
+                  key.endsWith("-thumb.jpg") ? 3 : bytes,
+                ),
+                "x-amz-meta-identity": identity,
+              },
+            })
+          : new Response(null, { status: 404 });
+      if (!permit) return new Response(null, { status: 403 });
+      if (url.searchParams.has("versions"))
+        return new Response(
+          `<ListVersionsResult><Name>local-fixtures</Name><Prefix>${prefix}</Prefix><IsTruncated>false</IsTruncated>${[...keys].map((k) => `<Version><Key>${k}</Key><VersionId>v</VersionId><Size>1</Size></Version>`).join("")}</ListVersionsResult>`,
+        );
+      if (
+        r.method !== "DELETE" ||
+        url.searchParams.get("versionId") !== "v" ||
+        !keys.delete(key)
+      )
+        throw Error("scope");
+      return new Response(null, { status: keys.size ? 503 : 204 });
+    };
+    await app.alarm();
+    check(pending() === 1 && keys.size === 2 && used() > bytes, "forbidden");
+    permit = true;
+    advance();
+    await app.alarm();
+    check(
+      pending() === 1 &&
+        keys.size === 1 &&
+        (await reserve(bytes)).status === 409,
+      "partial",
+    );
+    advance();
+    await app.alarm();
+    check(keys.size === 0 && !pending() && used() === 10, "retry");
+  }
+  return sql
+    .exec(
+      "SELECT count(*) AS n FROM media WHERE ready=1 AND recipient='partner'",
+    )
+    .one().n;
+}
+
 const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8"));
 const runtime = new Miniflare({
   cf: false,
@@ -195,7 +382,9 @@ const runtime = new Miniflare({
         import {DurableObject} from "cloudflare:workers";
         import {Household} from "./worker.js";
         export class Fixture extends DurableObject {
-          async fetch(){
+          async alarm(){}
+          async fetch(request){
+            if(new URL(request.url).pathname==="/expiry")return Response.json(await (${expiry.toString()})(this.ctx.storage,env=>new Household(this.ctx,env)));
             return Response.json(await (${exercise.toString()})(this.ctx.storage,()=>new Household(this.ctx,{})));
           }
         }
@@ -217,6 +406,12 @@ const runtime = new Miniflare({
 });
 try {
   const ns = await runtime.getDurableObjectNamespace("FIXTURE");
+  assert.equal(
+    await (
+      await ns.getByName("expiry").fetch("https://test.invalid/expiry")
+    ).json(),
+    1,
+  );
   const response = await ns.getByName("catalog").fetch("https://test.invalid/");
   const actual = await response.json();
   const before = {

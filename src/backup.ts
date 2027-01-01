@@ -7,6 +7,7 @@ import {
   type Receipt,
 } from "../shared/backup";
 import { capture } from "./capture";
+import { type Checkpoint, digest, forget } from "./checkpoint";
 
 async function thumbnail(file: File, type: Format): Promise<Blob> {
   const canvas = document.createElement("canvas");
@@ -77,6 +78,7 @@ export type Candidate = {
   key: number;
   file: File;
   sidecar?: File;
+  restoredDate?: string;
   type: Format;
   checked: boolean;
   status?: string;
@@ -129,6 +131,7 @@ async function upload(
   signal: AbortSignal,
   describe: (text: string) => void,
   acknowledge: (bytes: number) => void,
+  remember: (confirmed: number) => Promise<void>,
 ) {
   const manifest = JSON.stringify({
     title: file.name,
@@ -169,6 +172,7 @@ async function upload(
       if (start.complete) return id === undefined;
       id = start.id;
       confirmed = start.next;
+      await remember(Math.min(file.size, confirmed * block));
       const base = `/api/uploads/${id}/`;
       for (let i = start.next; i < hashes.length; i++) {
         const offset = i * block;
@@ -188,6 +192,7 @@ async function upload(
         )
           throw Error("part");
         confirmPart(i);
+        await remember(Math.min(file.size, confirmed * block));
       }
       if (!preview) {
         describe("サムネイルを作成中");
@@ -237,6 +242,7 @@ export async function runBackup(
   signal: AbortSignal,
   beforeSend: () => Promise<void>,
   report: (progress: Progress) => void,
+  save: (record: Checkpoint) => Promise<void>,
 ) {
   const send = async (
     path: string,
@@ -256,6 +262,11 @@ export async function runBackup(
       });
       if ([408, 429, 500, 502, 503, 504].includes(result.status))
         throw new TransientFailure(result.headers.get("Retry-After"));
+      if (
+        [401, 403].includes(result.status) ||
+        result.type === "opaqueredirect"
+      )
+        forget();
       if (!result.ok) throw Error(String(result.status));
       return await result.json();
     } catch (error) {
@@ -296,7 +307,7 @@ export async function runBackup(
       current,
       stage,
     });
-  for (const c of chosen) {
+  for (const [index, c] of chosen.entries()) {
     const { file, type } = c;
     try {
       current = `${saved + duplicates + 1}件目 ・ ${file.name}`;
@@ -315,8 +326,19 @@ export async function runBackup(
         lastPercent = percent;
       });
       describe("撮影日を確認中");
-      const captured = await capture(file, type, c.sidecar);
+      const captured = c.restoredDate ?? (await capture(file, type, c.sidecar));
       signal.throwIfAborted();
+      const record = {
+        captured,
+        name: file.name.slice(0, 255),
+        bytes: file.size,
+        digest: await digest(c.hashes),
+        processed: saved + duplicates,
+        total,
+        upcoming: chosen
+          .slice(index + 1, index + 9)
+          .map((n) => n.file.name.slice(0, 255)),
+      };
       const duplicate = await upload(
         file,
         type,
@@ -330,6 +352,7 @@ export async function runBackup(
           sent += acknowledged;
           update();
         },
+        (confirmed) => save({ ...record, confirmed }),
       );
       signal.throwIfAborted();
       c.done = true;

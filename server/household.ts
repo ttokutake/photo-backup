@@ -9,7 +9,7 @@ import {
 } from "../shared/backup";
 import { shareBatchSize } from "../shared/media";
 import { contentId, fits, matchesHeader, valid } from "./backup";
-import { bind, calendarKey, initialize } from "./db/schema";
+import { bind, calendarKey, initialize, retention } from "./db/schema";
 import { describeMedia, type Entry } from "./library";
 
 import { checkParts, present, type StorageEnv, s3, versions } from "./s3";
@@ -54,6 +54,10 @@ export class Household extends DurableObject<Bindings> {
   constructor(ctx: DurableObjectState, env: Bindings) {
     super(ctx, env);
     initialize(ctx.storage);
+    if (this.sql.exec("SELECT 1 FROM expiry LIMIT 1").toArray().length)
+      void ctx.blockConcurrencyWhile(async () => {
+        if ((await ctx.storage.getAlarm()) === null) await this.schedule();
+      });
     if (env.SEED) {
       for (const entry of JSON.parse(env.SEED)) {
         this.sql.exec(
@@ -67,6 +71,135 @@ export class Household extends DurableObject<Bindings> {
         );
       }
     }
+  }
+  // 一度に一件だけ処理する。期限のないときは次のアラームを登録しない。
+  private async schedule() {
+    const { due } = this.sql
+      .exec<{ due: number | null }>("SELECT min(due) AS due FROM expiry")
+      .one();
+    if (due !== null)
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 60000, due));
+  }
+
+  async alarm() {
+    const row = this.sql
+      .exec<Row & { digest: string; cleaning: number }>(
+        `SELECT media.*,cleaning FROM expiry JOIN media USING(id)
+      WHERE ready=0 AND recipient IS NULL AND due<=? ORDER BY due LIMIT 1`,
+        Date.now(),
+      )
+      .toArray()[0];
+    if (row && !this.busy.has(row.id) && this.busy.size < 2) {
+      this.busy.add(row.id);
+      try {
+        await this.expire(row);
+      } catch {
+        // 権限不足や結果不明では容量を解放しない。後続の予約を塞がず翌日に再照合する。
+        this.sql.exec(
+          "UPDATE expiry SET due=? WHERE id=?",
+          Date.now() + 86400000,
+          row.id,
+        );
+      } finally {
+        this.busy.delete(row.id);
+      }
+    }
+    await this.schedule();
+  }
+
+  private async expire(row: Row & { digest: string; cleaning: number }) {
+    const data = item(row);
+    const id = row.id;
+    if (
+      !data.type ||
+      !row.pending ||
+      data.id !== id ||
+      data.identity !== `${id}-${row.digest}`
+    )
+      throw Error("invalid pending");
+    const state: Upload = JSON.parse(row.pending);
+    if (
+      (await contentId({ bytes: data.bytes, hashes: state.hashes })) !==
+      row.digest
+    )
+      throw Error("invalid digest");
+    if (
+      state.tags.length > state.hashes.length ||
+      (state.uploadId && state.putting) ||
+      (state.completing && !state.uploadId) ||
+      (state.thumbnail && !state.completing && !state.putting)
+    )
+      throw Error("inconsistent upload");
+    const file = `${id}.${formats[data.type]}`;
+    const lock = () => {
+      if (
+        !this.sql.exec(
+          "UPDATE expiry SET cleaning=1 WHERE id=? AND EXISTS(SELECT 1 FROM media WHERE id=? AND ready=0 AND recipient IS NULL AND pending=?)",
+          id,
+          id,
+          row.pending,
+        ).rowsWritten
+      )
+        throw Error("changed");
+    };
+    if (state.uploadId && !state.completing) {
+      lock();
+      await this.cancelParts(file, state.uploadId);
+      if (await present(this.env, file, data.identity, data.bytes))
+        throw Error("unexpected completion");
+    } else if (state.putting || state.completing) {
+      // 完了要求や単一 PUT の応答が失われた場合も、原本と縮小版の両方を照合する。
+      if (state.uploadId) {
+        lock();
+        await this.cancelParts(file, state.uploadId);
+      }
+      const exists = await present(this.env, file, data.identity, data.bytes);
+      if (!exists && !row.cleaning && state.tags.length && !state.completing)
+        throw Error("missing original");
+      const batch = await versions(this.env, file);
+      if (!batch || exists !== batch.some((v) => v.file === file))
+        throw Error("cannot verify");
+      if (batch.some((v) => v.file !== file)) {
+        if (!state.thumbnail) throw Error("unexpected thumbnail");
+        if (
+          !(await present(
+            this.env,
+            `${id}-thumb.jpg`,
+            data.identity,
+            state.thumbnail,
+          ))
+        )
+          throw Error("missing thumbnail");
+      }
+      lock();
+      for (const part of batch) {
+        const result = await s3(this.env, part.file, {
+          method: "DELETE",
+          versionId: part.versionId,
+        });
+        if (result.status !== 204) throw Error("delete failed");
+      }
+      if (batch.length && (await versions(this.env, file))?.length !== 0)
+        throw Error("versions remain");
+    } else if (state.tags.length || state.thumbnail)
+      throw Error("unexpected parts");
+    this.sql.exec(
+      "DELETE FROM media WHERE id=? AND ready=0 AND recipient IS NULL AND pending=?",
+      id,
+      row.pending,
+    );
+  }
+
+  private async cancelParts(file: string, uploadId: string) {
+    const result = await s3(this.env, file, { method: "DELETE", uploadId });
+    if (
+      result.status !== 204 &&
+      !(
+        result.status === 404 &&
+        (await result.text()).includes("<Code>NoSuchUpload</Code>")
+      )
+    )
+      throw Error("abort failed");
   }
   async fetch(req: Request) {
     const url = new URL(req.url);
@@ -213,6 +346,17 @@ export class Household extends DurableObject<Bindings> {
           digest,
         )
         .toArray()[0];
+      if (known && !known.ready) {
+        if (
+          this.busy.has(known.id) ||
+          !this.sql.exec(
+            "UPDATE expiry SET due=? WHERE id=? AND cleaning=0",
+            Date.now() + retention,
+            known.id,
+          ).rowsWritten
+        )
+          return empty(409);
+      }
       if (known)
         return known.pending === "deleting" ||
           (known.ready && this.busy.has(known.id))
@@ -244,6 +388,12 @@ export class Household extends DurableObject<Bindings> {
         JSON.stringify(data),
         JSON.stringify({ hashes: input.hashes, tags: [] }),
       );
+      this.sql.exec(
+        "INSERT INTO expiry(id,due) VALUES(?,?)",
+        id,
+        Date.now() + retention,
+      );
+      if ((await this.ctx.storage.getAlarm()) === null) await this.schedule();
       return Response.json({ id, next: 0, complete: false } satisfies Receipt);
     }
     const target = /^\/api\/media\/([a-f0-9-]{36})$/.exec(path);
@@ -335,6 +485,12 @@ export class Household extends DurableObject<Bindings> {
     if (row.ready) return action === "finish" ? receipt(row) : empty(409);
     if (this.busy.has(id)) return empty(409);
     if (this.busy.size >= 2) return empty(429);
+    if (
+      this.sql
+        .exec("SELECT 1 FROM expiry WHERE id=? AND cleaning=1", id)
+        .toArray().length
+    )
+      return empty(409);
     this.busy.add(id);
     try {
       return await this.write(req, row, action);
@@ -408,28 +564,29 @@ export class Household extends DurableObject<Bindings> {
     const file = `${id}.${formats[data.type]}`;
     const identity = data.identity;
     if (!identity) return empty(409);
-    const save = () =>
+    const save = () => {
       this.sql.exec(
-        "UPDATE media SET pending=? WHERE id=?",
-        JSON.stringify(state),
+        "UPDATE expiry SET due=? WHERE id=?",
+        Date.now() + retention,
         id,
-      ).rowsWritten > 0;
+      );
+      return (
+        this.sql.exec(
+          "UPDATE media SET pending=? WHERE id=?",
+          JSON.stringify(state),
+          id,
+        ).rowsWritten > 0
+      );
+    };
     if (action === "abort") {
       if (!state.uploadId || state.completing) return empty(409);
       state.aborting = true;
       if (!save()) return empty(409);
-      const result = await s3(this.env, file, {
-        method: "DELETE",
-        uploadId: state.uploadId,
-      });
-      if (
-        result.status !== 204 &&
-        !(
-          result.status === 404 &&
-          (await result.text()).includes("<Code>NoSuchUpload</Code>")
-        )
-      )
+      try {
+        await this.cancelParts(file, state.uploadId);
+      } catch {
         return empty(502);
+      }
       if (await present(this.env, file, identity, data.bytes))
         return empty(409);
       this.sql.exec("DELETE FROM media WHERE id=? AND ready=0", id);
