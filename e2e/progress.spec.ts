@@ -202,7 +202,7 @@ async function holdReceipt(page: Page) {
   await page.route("**/api/uploads", async (route) => {
     ready.resolve();
     await gate.promise;
-    await route.continue().catch(() => {});
+    await route.fallback().catch(() => {});
   });
   await page.locator("#files").setInputFiles(jpeg);
   await page.locator("#begin").click();
@@ -740,3 +740,56 @@ test("転送中の削除は案内だけを表示し、確認中に画面を離�
   await expect(question).toBeHidden();
   expect(deletes).toBe(0);
 });
+
+for (const mode of ["通常", "拒否", "手動停止", "認証エラー"])
+  test(`自動スリープ防止は前景転送中だけ：${mode}`, async ({ page }) => {
+    await setup(page);
+    await page.evaluate((mode) => {
+      const events: string[] = [];
+      Reflect.set(window, "locks", events);
+      Object.defineProperty(navigator, "wakeLock", {
+        value: {
+          async request(type: string) {
+            events.push(type);
+            if (mode === "拒否")
+              throw new DOMException("denied", "NotAllowedError");
+            return Object.assign(new EventTarget(), {
+              released: false,
+              async release() {
+                events.push("release");
+              },
+            });
+          },
+        },
+      });
+    }, mode);
+    const events = () => page.evaluate(() => Reflect.get(window, "locks"));
+    if (mode === "認証エラー")
+      await page.route("**/api/uploads", (r) => r.fulfill({ status: 403 }));
+    const release = await holdReceipt(page);
+    await expect.poll(events).toEqual(["screen"]);
+    const label = page.getByText("自動スリープ防止中");
+    if (mode === "拒否") await expect(label).toHaveCount(0);
+    else await expect(label).toHaveCount(1);
+    if (mode === "通常") {
+      await visibility(page, true);
+      await expect.poll(events).toEqual(["screen", "release"]);
+      await visibility(page, false);
+      await page.locator("#showTransfer").click();
+      await expect(label).toBeVisible();
+    }
+    if (mode === "手動停止") await page.locator("#transferAction").click();
+    release();
+    if (mode === "認証エラー" || mode === "手動停止")
+      await expect(page.locator("#transferAction")).toHaveText("再開");
+    else await expect(page.locator("#stage")).toHaveText("処理完了 100%");
+    await expect
+      .poll(events)
+      .toEqual(
+        mode === "通常"
+          ? ["screen", "release", "screen", "release"]
+          : mode === "拒否"
+            ? ["screen"]
+            : ["screen", "release"],
+      );
+  });
