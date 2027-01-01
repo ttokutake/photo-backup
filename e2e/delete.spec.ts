@@ -68,7 +68,7 @@ test("自分の項目だけを選択して削除し、同じ原本を再登録�
     .getByRole("alertdialog")
     .getByRole("button", { name: "削除する" })
     .click();
-  await expect(page.getByText("2 / 2件の削除を確認しました。")).toBeVisible();
+  await expect(page.locator(".toast")).toHaveText("2件を削除しました。");
   await expect(tile).toHaveCount(0);
   for (const viewer of [headers, partner]) {
     for (const url of [thumb, `${path}/original`, `${path}/download`]) {
@@ -121,6 +121,7 @@ test("権限不足では目録を残し、応答喪失後は未削除版だけ�
   fault(String(id), "forbid-versions");
   await remove();
   await expect(page.getByText(/保存先の権限/)).toBeVisible();
+  await expect(page.locator(".toast")).toBeEmpty();
   fault(String(id), "hold-versions");
   fault(`${id}-thumb.jpg`, "forbid-DELETE");
   const active = request.delete(path, { headers });
@@ -177,10 +178,36 @@ test("権限不足では目録を残し、応答喪失後は未削除版だけ�
     .getByRole("button", { name: "削除する" })
     .click();
   await expect(tile).toHaveCount(0);
+  await expect(page.locator(".toast")).toHaveText("1件を削除しました。");
   expect(
     readFileSync(`.seed/${id}-thumb.jpg.trace`, "utf8").match(/DELETE/g),
   ).toHaveLength(2);
   expect(
     readFileSync(`.seed/${id}.jpg.trace`, "utf8").match(/DELETE/g),
   ).toHaveLength(1);
+});
+
+test("削除の途中で拒否されたら成功通知を出さず、確認済み件数と理由を残す", async ({
+  page,
+}) => {
+  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+  await page.goto("/");
+  const calls: string[] = [];
+  await page.route("**/api/media/*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.continue();
+    calls.push(route.request().url());
+    await route.fulfill({ status: calls.length === 1 ? 204 : 424 });
+  });
+  await page.locator("[data-id=dawn]").press("Shift+Enter");
+  await page.locator("[data-id=dune]").tap();
+  await page.locator("#selection .remove").click();
+  await page
+    .getByRole("alertdialog")
+    .getByText("削除する", { exact: true })
+    .click();
+  await expect(
+    page.getByText(/1 \/ 2件の削除を確認しました。保存先の権限/),
+  ).toBeVisible();
+  await expect(page.locator(".toast")).toBeEmpty();
+  expect(calls).toHaveLength(2);
 });

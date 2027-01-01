@@ -86,6 +86,7 @@ type Props = {
   local: boolean;
   refresh: () => void;
   onSaved: () => void;
+  onReset: () => void;
   children: ReactNode;
 };
 function sessionKey({ member, catalogId, generation }: Props) {
@@ -330,8 +331,7 @@ export class Backup extends Component<Props, State> {
       }
       if (response.status !== 204) throw Error();
       this.settings.current?.close();
-      this.setState({ resetNotice: "試用目録を初期化しました。" });
-      refresh();
+      this.props.onReset();
     } catch {
       if (!this.settings.current?.open) refresh();
       this.setState({

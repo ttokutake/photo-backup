@@ -146,3 +146,34 @@ test("複数の指定でも未共有の原本を返さず、不正な指定と49
   expect((await query(["dawn", "../night"])).status()).toBe(400);
   expect((await query(Array(49).fill("dawn"))).status()).toBe(400);
 });
+
+test("閲覧中の共有通知は5秒で消え、解除後の通知は復帰時に再表示しない", async ({
+  page,
+}) => {
+  const start = Date.UTC(2030, 0, 1);
+  await page.clock.install({ time: new Date(start - 60000) });
+  await page.clock.pauseAt(new Date(start));
+  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+  await page.goto("/");
+  await page.locator("[data-id=dawn]").tap();
+  const toast = page.locator("#preview .toast");
+  const share = page.locator("#share");
+  const writes: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() !== "GET") writes.push(r.method());
+  });
+  await share.click();
+  await expect(toast).toHaveText("相手に共有しました。");
+  await expect(toast).toBeInViewport();
+  await page.clock.fastForward(4999);
+  await expect(toast).toBeVisible();
+  await page.clock.fastForward(1);
+  await expect(toast).toBeEmpty();
+  await share.click();
+  await expect(toast).toHaveText("共有を解除しました。");
+  await visibility(page, true);
+  await visibility(page, false);
+  await expect(share).toHaveText("相手に共有");
+  await expect(toast).toBeEmpty();
+  expect(writes).toEqual(["PUT", "DELETE"]);
+});
