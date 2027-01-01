@@ -280,7 +280,7 @@ test("mobile gallery, playback and transfer counts", async ({
   await page.evaluate(() =>
     document.dispatchEvent(new Event("visibilitychange")),
   );
-  await expect(page.getByText("再読み込み")).toBeVisible();
+  await expect(page.getByRole("button", { name: "再読み込み" })).toBeVisible();
   await expect(page.locator("section img")).toHaveCount(0);
   await report("resume expired");
 });

@@ -233,8 +233,9 @@ export type Progress = {
 export async function runBackup(
   candidates: Candidate[],
   who: string,
+  generation: string,
   signal: AbortSignal,
-  checkConnection: () => void,
+  beforeSend: () => Promise<void>,
   report: (progress: Progress) => void,
 ) {
   const send = async (
@@ -242,13 +243,13 @@ export async function runBackup(
     body: BodyInit,
     method = "PUT",
   ): Promise<Receipt> => {
-    if (!signal.aborted) checkConnection();
+    if (!signal.aborted) await beforeSend();
     signal.throwIfAborted();
     try {
       const result = await fetch(path, {
         method,
         body,
-        headers: { "X-Photo-Member": who },
+        headers: { "X-Photo-Member": who, "X-Photo-Generation": generation },
         // ログインへのリダイレクトを一時的な通信障害と誤認しない。
         redirect: "manual",
         signal,

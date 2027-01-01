@@ -21,13 +21,19 @@ export function initialize(storage: DurableObjectStorage) {
 }
 
 // 同じアカウントでも初期化後の再登録をスタンプで区別する。
-export function bind(sql: SqlStorage, slot: string, subject: string) {
+export function bind(
+  sql: SqlStorage,
+  slot: string,
+  subject: string,
+  expected?: string | null,
+) {
   const known = sql
     .exec<{ subject: string; stamp: string }>(
       "SELECT subject,stamp FROM identities WHERE slot=?",
       slot,
     )
     .toArray()[0];
+  if (expected != null && known?.stamp !== expected) return;
   if (known) return known.subject === subject ? known.stamp : undefined;
   return sql
     .exec<{ stamp: string }>(
