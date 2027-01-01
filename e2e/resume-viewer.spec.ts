@@ -44,7 +44,7 @@ test("別アプリから戻ると本人確認後にスワイプ先の写真だ�
   const original = "/api/media/dawn/original";
   await expect(photo).toHaveAttribute("src", /^blob:/);
   const hit = await restored;
-  expect(hit.status()).toBe(304);
+  expect(hit.status()).toBe(204);
   expect(hit.headers()["x-mock-reads"]).toBe("0");
   expect(requests).toEqual(["/api/media", original]);
   console.log("viewer resume requests", requests.length);

@@ -66,7 +66,7 @@ export function Photo({
         "X-Photo-Catalog-Id": catalogId,
         "X-Photo-Generation": generation,
       });
-      if (cached) headers.set("If-None-Match", cached.tag);
+      if (cached) headers.set("X-Photo-Version", cached.tag);
       const response = await fetch(path, {
         headers,
         signal,
@@ -75,7 +75,7 @@ export function Photo({
       });
       const tag = response.headers.get("ETag");
       let blob: Blob;
-      if (response.status === 304 && cached && tag === cached.tag) {
+      if (response.status === 204 && cached && tag === cached.tag) {
         blob = cached.blob;
       } else if (
         response.status === 200 &&

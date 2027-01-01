@@ -225,8 +225,8 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
         String(size),
       ])) +
       '"';
-    if (request.headers.get("If-None-Match") === etag)
-      return new Response(null, { status: 304, headers: { ETag: etag } });
+    if (request.headers.get("X-Photo-Version") === etag)
+      return new Response(null, { status: 204, headers: { ETag: etag } });
     headers.set("ETag", etag);
   }
   const title = item.title;

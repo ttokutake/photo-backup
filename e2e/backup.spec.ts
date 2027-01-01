@@ -361,7 +361,7 @@ test("pagination and same-name originals preserve every authorized entry", async
       Object.defineProperty(document, "hidden", { value, configurable: true });
       document.dispatchEvent(new Event("visibilitychange"));
     }, hidden);
-  expect((await restored).status()).toBe(304);
+  expect((await restored).status()).toBe(204);
   await expect(image).toHaveAttribute("src", /^blob:/);
   expect(lists).toEqual(["?period=2020", `?period=2020&item=${id}`]);
   await page.keyboard.press("Escape");

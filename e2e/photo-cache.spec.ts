@@ -43,7 +43,7 @@ test("写真の再表示は権限照合のみ。閉じたURLは解放し、失�
   expect(await page.locator("html").getAttribute("data-revoked")).toBe(url);
   await open(page, "dawn");
   await close(page);
-  expect(statuses).toEqual([200, 304]);
+  expect(statuses).toEqual([200, 204]);
   expect(reads).toEqual([1, 0]);
   await page.setExtraHTTPHeaders({ ...space, "x-scenario": "expired" });
   await page.locator("[data-id=dawn]").tap();
@@ -52,7 +52,7 @@ test("写真の再表示は権限照合のみ。閉じたURLは解放し、失�
   await close(page);
   await page.setExtraHTTPHeaders(space);
   await open(page, "dawn");
-  expect(statuses).toEqual([200, 304, 401, 200]);
+  expect(statuses).toEqual([200, 204, 401, 200]);
   await close(page);
   await page.reload();
   await open(page, "dawn");
@@ -75,9 +75,9 @@ test("条件付き取得でも本人・目録・世代・共有を検証し、�
   expect(await first.body()).toEqual(readFileSync("tests/fixtures/forest.jpg"));
   const tag = first.headers().etag;
   expect(tag).toMatch(/^"[0-9a-f]{64}"$/);
-  const headers = { ...scope, "If-None-Match": tag };
+  const headers = { ...scope, "X-Photo-Version": tag };
   const hit = await request.get(path, { headers });
-  expect(hit.status()).toBe(304);
+  expect(hit.status()).toBe(204);
   expect((await hit.body()).length).toBe(0);
   expect(hit.headers()["x-mock-reads"]).toBe("0");
   for (const r of [hit, first])
@@ -118,7 +118,7 @@ test("条件付き取得でも本人・目録・世代・共有を検証し、�
   expect(
     (
       await request.get(path, {
-        headers: { ...headers, "If-None-Match": '"old"' },
+        headers: { ...headers, "X-Photo-Version": '"old"' },
       })
     ).status(),
   ).toBe(200);
@@ -177,7 +177,7 @@ test("10枚と64 MiBの両方で古い順に退避し、版が変われば新し
   const sent: string[] = [];
   let version = "v1";
   await page.route("**/api/media/*/original**", (route) => {
-    const tag = route.request().headers()["if-none-match"];
+    const tag = route.request().headers()["x-photo-version"];
     sent.push(tag ?? "-");
     const headers = {
       ETag: `"${version}"`,
@@ -186,7 +186,7 @@ test("10枚と64 MiBの両方で古い順に退避し、版が変われば新し
     };
     return route.fulfill(
       tag === headers.ETag
-        ? { status: 304, headers }
+        ? { status: 204, headers }
         : {
             status: 200,
             headers,

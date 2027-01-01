@@ -612,7 +612,7 @@ test("narrow gallery, desktop dialog, keyboard focus and photo gestures", async 
   const back = page.waitForResponse("**/api/media/dawn/original");
   await swipe(120, 0);
   const hit = await back;
-  expect(hit.status()).toBe(304);
+  expect(hit.status()).toBe(204);
   expect(hit.headers()["x-mock-reads"]).toBe("0");
   await expect(preview).toHaveAttribute("aria-label", "夜明けの山");
   await page.keyboard.press("ArrowLeft");
