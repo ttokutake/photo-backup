@@ -172,9 +172,9 @@ async function upload(
       const base = `/api/uploads/${id}/`;
       for (let i = start.next; i < hashes.length; i++) {
         const offset = i * block;
-        describe(
-          `送信中 ・ ${size(file.size)}（${i + 1}/${hashes.length}分割）`,
-        );
+        const part =
+          hashes.length > 1 ? `（${i + 1}/${hashes.length}分割）` : "";
+        describe(`送信中 ・ ${size(file.size)}${part}`);
         pending = i;
         const receipt = await send(
           base + i,

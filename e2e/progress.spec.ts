@@ -107,7 +107,9 @@ test("connection loss aborts an in-flight part and requires explicit resume", as
   await button.click();
   await expect.poll(() => parts.length, { timeout: 12000 }).toBe(2);
   await expect(page.locator("#volume")).toContainText("8.4 MB");
-  await expect(page.locator("#stage")).toContainText("2/2");
+  await expect(page.locator("#stage")).toHaveText(
+    "送信中 ・ 8.6 MB（2/2分割）",
+  );
   await expect(page.locator("#total")).toContainText("0 / 1件");
   await change(page, "cellular");
   await expect(button).toHaveText("再開");
@@ -164,12 +166,19 @@ test("slow upload, error and duplicate show distinct counts and keep controls vi
   await page.locator("#all").uncheck();
   for (const i of [0, 1])
     await page.locator("#candidates input").nth(i).check();
+  const part = Promise.withResolvers<void>();
+  await page.route("**/api/uploads/*/0", async (route) => {
+    await part.promise;
+    await route.continue();
+  });
   const finish = Promise.withResolvers<void>();
   await page.route("**/api/uploads/*/finish", async (route) => {
     await finish.promise;
     await route.continue();
   });
   await begin.click();
+  await expect(page.locator("#stage")).toHaveText("送信中 ・ 35 KB");
+  part.resolve();
   await expect(page.locator("#stage")).toContainText("保存を確認中");
   await expect(page.locator("#total")).toContainText("0 / 2件");
   finish.resolve();
