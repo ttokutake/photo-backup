@@ -621,9 +621,11 @@ function App() {
     }
   }
   function toggle(item: Media) {
-    const next = new Set(chosen);
-    if (!next.delete(item.id)) next.add(item.id);
-    choose(next.size ? next : undefined);
+    choose((current) => {
+      const next = new Set(current);
+      if (!next.delete(item.id)) next.add(item.id);
+      return next.size ? next : undefined;
+    });
   }
   return (
     <Backup
