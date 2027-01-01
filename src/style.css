@@ -757,3 +757,15 @@ main:has(#transfer) #library > .toast {
   top: calc(68px + env(safe-area-inset-top));
   bottom: auto;
 }
+
+#resumeRecord {
+  overflow-wrap: anywhere;
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+#resumeRecord button {
+  color: var(--rose);
+  min-height: 44px;
+}

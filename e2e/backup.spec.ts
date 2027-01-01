@@ -112,13 +112,29 @@ test("a paused video resumes at the first missing part after reselection", async
   await expect(page.locator("#begin")).toHaveText("再開");
   await page.reload();
   await expect(page.locator("#pick")).toBeEnabled();
-  await page.locator("#files").setInputFiles(file);
+  await page.locator("#pick").click();
+  await expect(page.locator("#resumeRecord")).toContainText(
+    "test.mp4 ・ 前回確認 8.4 MB / 8.6 MB",
+  );
+  const changed = Buffer.from(data);
+  changed[changed.length - 1] ^= 1;
+  await page.locator("#resumeFile").setInputFiles({ ...file, buffer: changed });
+  await expect(page.locator("#scanning")).toContainText("確認できません", {
+    timeout: 12000,
+  });
+  expect(parts).toEqual([0, 1]);
+  const picker = page.waitForEvent("filechooser");
+  await page.getByText("この原本を選び直す").click();
+  await (await picker).setFiles(file);
   const finish = page.waitForResponse((r) => r.url().endsWith("/finish"));
   await page.locator("#begin").click();
   await expect(page.locator("#total")).toHaveText("完了・保存済み 1件", {
     timeout: 12000,
   });
   const { id } = await (await finish).json();
+  expect(
+    await page.evaluate(() => localStorage.getItem("photo-backup:resume:1")),
+  ).toBeNull();
   expect(parts).toEqual([0, 1, 1]);
   expect(
     readFileSync(`.seed/${id}.mp4.trace`, "utf8").trim().split("\n"),

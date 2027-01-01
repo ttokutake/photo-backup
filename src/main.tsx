@@ -9,6 +9,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { type Media, shareBatchSize } from "../shared/media";
 import { Backup } from "./BackupPanel";
+import { forget } from "./checkpoint";
 import { Icon } from "./Icon";
 import { clearPhotos, Photo, photoScope } from "./Photo";
 import "./style.css";
@@ -580,6 +581,7 @@ function App() {
           signal,
           redirect: "error",
         });
+        if (result.status === 401 || result.status === 403) forget();
         if (!result.ok) throw Error();
         const data: Media[] = await result.json();
         if (signal.aborted) return;
