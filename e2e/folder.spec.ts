@@ -63,6 +63,7 @@ test("folder selection is recursive, additive, private until start and content-d
       await request.get(url, { headers: { ...space, "x-scenario": "b" } })
     ).status(),
   ).toBe(404);
+  await page.locator("#showTransfer").click();
   await page.locator("#clearFiles").click();
   await expect(page.locator("#backup")).toBeHidden();
   await expect(page.locator("#folder")).toBeEnabled();
@@ -224,7 +225,7 @@ test("Takeout companion supplies only the capture time and never changes origina
     "type",
   ]);
   expect(data.captured).toBe("2024-01-01T00:00:00Z");
-  await page.getByText("一覧へ").click();
+  await page.locator("#transferAction").click();
   await expect(page.locator("section h2")).toHaveText("2024年1月1日");
   const id = await page.locator("section button").getAttribute("data-id");
   const saved = await request.get(`/api/media/${id}/download`, { headers });

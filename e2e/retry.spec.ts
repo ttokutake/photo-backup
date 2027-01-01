@@ -167,7 +167,7 @@ test("permanent errors, login redirects and long waits require manual action", a
     await route.fulfill({ status, headers });
   });
   for (let i = 0; i < statuses.length; i++) {
-    await page.locator("#begin").click();
+    await page.locator(i ? "#transferAction" : "#begin").click();
     await expect(page.locator("#begin")).toHaveText("再開");
     await expect(page.locator("#results")).toContainText("失敗 1");
     expect(calls).toBe(i + 1);
@@ -203,9 +203,9 @@ test("pause and Wi-Fi loss cancel scheduled retry without automatic restart", as
     });
   await run.click();
   await expect(page.locator("#stage")).toContainText("再試行（1/3）");
-  await run.click();
+  await page.locator("#transferAction").click();
   await expect(run).toHaveText("再開");
-  await run.click();
+  await page.locator("#transferAction").click();
   await expect(page.locator("#stage")).toContainText("再試行（1/3）");
   await switchNetwork();
   await expect(run).toBeDisabled();
