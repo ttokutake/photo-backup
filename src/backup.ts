@@ -170,9 +170,9 @@ async function upload(
       const base = `/api/uploads/${id}/`;
       for (let i = start.next; i < hashes.length; i++) {
         const offset = i * block;
-        describe(
-          `送信中 ・ ${size(file.size)}（${i + 1}/${hashes.length}分割）`,
-        );
+        const part =
+          hashes.length > 1 ? `（${i + 1}/${hashes.length}分割）` : "";
+        describe(`送信中 ・ ${size(file.size)}${part}`);
         pending = i;
         const receipt = await send(
           base + i,
@@ -233,24 +233,31 @@ export async function runBackup(
   who: string,
   generation: string,
   signal: AbortSignal,
-  beforeSend: () => Promise<void>,
+  beforeSend: (recovering: boolean) => Promise<AbortSignal>,
   report: (progress: Progress) => void,
 ) {
+  let recovery: "available" | "waiting" | "used" = "available";
+  let resumedFile = false;
   const send = async (
     path: string,
     body: BodyInit,
     method = "PUT",
   ): Promise<Receipt> => {
-    if (!signal.aborted) await beforeSend();
+    const transport = await beforeSend(recovery === "waiting");
     signal.throwIfAborted();
+    if (recovery === "waiting") {
+      recovery = "used";
+      resumedFile = true;
+    }
+    let result: Response | undefined;
     try {
-      const result = await fetch(path, {
+      result = await fetch(path, {
         method,
         body,
         headers: { "X-Photo-Member": who, "X-Photo-Generation": generation },
         // ログインへのリダイレクトを一時的な通信障害と誤認しない。
         redirect: "manual",
-        signal,
+        signal: transport,
       });
       if ([408, 429, 500, 502, 503, 504].includes(result.status))
         throw new TransientFailure(result.headers.get("Retry-After"));
@@ -258,8 +265,21 @@ export async function runBackup(
       return await result.json();
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof TypeError) throw new TransientFailure();
-      throw error;
+      // 非表示中の一時障害だけ、次の受領照合を前景復帰まで保留する。
+      // 復帰後の再試行にも失敗したら、再び自動で送らない。
+      const offline = transport.reason === "offline" && !result;
+      if (
+        !(error instanceof TransientFailure) &&
+        !(error instanceof TypeError && !result) &&
+        !offline
+      )
+        throw error;
+      if (resumedFile) throw Error("resume");
+      if (document.hidden || offline) {
+        if (recovery !== "available") throw Error("resume");
+        recovery = "waiting";
+      }
+      throw error instanceof TransientFailure ? error : new TransientFailure();
     }
   };
   const chosen = candidates.filter((c) => c.checked && !c.done);
@@ -330,6 +350,7 @@ export async function runBackup(
         },
       );
       signal.throwIfAborted();
+      resumedFile = false;
       c.done = true;
       c.checked = false;
       delete c.hashes;
