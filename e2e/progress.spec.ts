@@ -625,9 +625,9 @@ test("転送中の一覧操作と完了後の反映でキューを重複させ�
   await expect(page.locator("#selection")).toContainText("2件選択中");
   await page.getByText("選択終了").click();
   expect(lists).toEqual([""]);
-  await page.locator("#calendar summary").click();
+  await page.locator("#period").click();
   await page.locator("#calendar button").last().click();
-  await expect(page.locator("#calendar summary")).toHaveText("撮影日不明");
+  await expect(page.locator("#period")).toHaveText("撮影日不明");
   await expect(dock).toContainText("バックアップ中");
   await first.tap();
   await expect(page.locator("#preview")).toBeVisible();

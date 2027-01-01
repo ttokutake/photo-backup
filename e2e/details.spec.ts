@@ -81,26 +81,100 @@ test("詳細欄だけを日本時間で表示し、時差や時刻のない値�
   }
 });
 
-test("絞り込みは選択後の年月を示し、全期間で元に戻る", async ({ page }) => {
-  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
-  const lists: string[] = [];
-  page.on("request", (r) => {
-    const url = new URL(r.url());
-    if (url.pathname === "/api/media") lists.push(url.search);
+for (const width of [320, 390, 1100]) {
+  test(`絞り込みは年移動・取消・同じ月の再選択で通信しない（${width}px）`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+    await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+    const lists: string[] = [];
+    page.on("request", (r) => {
+      const url = new URL(r.url());
+      if (url.pathname === "/api/media") lists.push(url.search);
+    });
+    await page.goto("/");
+    const panel = page.getByRole("dialog", { name: "絞り込み" });
+    const label = page.locator("#period");
+    await expect(label).toHaveAccessibleName("絞り込み");
+    await label.focus();
+    await page.keyboard.press("Enter");
+    const year = panel.getByLabel("年", { exact: true });
+    const previous = panel.getByRole("button", { name: "前年" });
+    const next = panel.getByRole("button", { name: "翌年" });
+    const month = panel.getByRole("button", { name: "9月", exact: true });
+    await expect(panel).toBeVisible();
+    const bounds = await panel.boundingBox();
+    expect(bounds?.width).toBeLessThanOrEqual(Math.min(width, 480));
+    if (width < 600)
+      expect((bounds?.y ?? 0) + (bounds?.height ?? 0)).toBeCloseTo(
+        page.viewportSize()?.height ?? 0,
+        0,
+      );
+    const buttons = await panel
+      .locator(".months button")
+      .evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect().toJSON()));
+    expect(buttons).toHaveLength(12);
+    expect(buttons.every((b) => b.height >= 44 && b.width >= 44)).toBeTruthy();
+    expect(new Set(buttons.map((b) => b.x)).size).toBe(3);
+    expect(new Set(buttons.map((b) => b.y)).size).toBe(4);
+    await year.fill("1");
+    await expect(previous).toBeDisabled();
+    await year.fill("9999");
+    await expect(next).toBeDisabled();
+    await year.fill("");
+    await expect(month).toBeDisabled();
+    await year.fill("2025");
+    await previous.click();
+    await expect(year).toHaveValue("2024");
+    await next.click();
+    await expect(year).toHaveValue("2025");
+    await page.keyboard.press("Escape");
+    await expect(label).toBeFocused();
+    await label.click();
+    await panel.getByRole("button", { name: "閉じる" }).click();
+    await label.click();
+    await year.fill("2025");
+    expect(lists).toEqual([""]);
+    await month.press("Enter");
+    await expect(panel).toHaveCount(0);
+    await expect(label).toHaveAccessibleName("絞り込み：2025年9月");
+    await label.click();
+    await expect(month).toHaveAttribute("aria-pressed", "true");
+    await month.click();
+    await expect(panel).toHaveCount(0);
+    await label.click();
+    await panel.getByText("全期間", { exact: true }).click();
+    await expect(label).toHaveAccessibleName("絞り込み");
+    expect(lists).toEqual(["", "?period=2025-09", ""]);
   });
+}
+test("月の検索中の連打、失敗後の再読み込みと非表示", async ({ page }) => {
+  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
   await page.goto("/");
-  const panel = page.locator("#calendar");
-  const label = panel.locator("summary");
-  await expect(label).toHaveText("絞り込み");
-  await label.click();
-  await panel.locator("input").fill("2025");
-  await panel.locator("select").selectOption("09");
-  expect(lists).toEqual([""]);
-  await panel.getByText("表示", { exact: true }).click();
-  await expect(label).toHaveText("2025年9月");
-  await expect(label).toHaveAttribute("aria-label", "絞り込み：2025年9月");
-  await label.click();
-  await panel.getByText("全期間", { exact: true }).click();
-  await expect(label).toHaveText("絞り込み");
-  expect(lists).toEqual(["", "?period=2025-09", ""]);
+  const chip = page.locator("#period");
+  await chip.click();
+  const gate = Promise.withResolvers<void>();
+  await page.route(
+    "**/api/media?period=2020-02",
+    async (r) => {
+      await gate.promise;
+      await r.fulfill({ status: 503 });
+    },
+    { times: 1 },
+  );
+  await page.locator("#calendar input").fill("2020");
+  await page.getByRole("button", { name: "2月", exact: true }).click();
+  await expect(chip).toHaveAttribute("aria-busy", "true");
+  await chip.click();
+  await expect(page.locator("#calendar")).toBeHidden();
+  gate.resolve();
+  await expect(page.locator("#retry")).toBeVisible();
+  await page.locator("#retry").click();
+  await expect(chip).toHaveAccessibleName("絞り込み：2020年2月");
+  await chip.click();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.locator("#calendar")).toHaveCount(0);
 });

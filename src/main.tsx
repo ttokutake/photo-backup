@@ -263,72 +263,125 @@ type Page = {
 };
 const filters = ["すべて", "写真", "動画", "共有中"];
 function Period({
+  loading,
   value,
   change,
 }: {
+  loading: boolean;
   value: string;
   change: (period: string) => void;
 }) {
-  const currentYear = new Date().getFullYear();
+  const sheet = useRef<HTMLDialogElement>(null);
   const [year, month] = value.split("-");
+  const [draft, setDraft] = useState("");
+  const n = Number(draft);
+  const valid = n >= 1 && n <= 9999;
+  const key = draft.padStart(4, "0");
   const period =
     value === "unknown"
       ? "撮影日不明"
       : value
         ? `${year}年${month ? `${Number(month)}月` : ""}`
         : "";
+  function select(next: string) {
+    sheet.current?.close();
+    if (next !== value) change(next);
+  }
   return (
-    <details id="calendar">
-      <summary aria-label={period ? `絞り込み：${period}` : "絞り込み"}>
-        {period || "絞り込み"}
-      </summary>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          const data = new FormData(event.currentTarget);
-          const m = data.get("month");
-          change(
-            String(data.get("year")).padStart(4, "0") + (m ? `-${m}` : ""),
-          );
-          event.currentTarget.closest("details")?.removeAttribute("open");
+    <>
+      <button
+        id="period"
+        type="button"
+        aria-haspopup="dialog"
+        aria-label={period ? `絞り込み：${period}` : "絞り込み"}
+        aria-busy={loading}
+        onClick={() => {
+          if (loading) return;
+          setDraft(String(Number(year) || new Date().getFullYear()));
+          sheet.current?.showModal();
         }}
       >
-        <label>
-          年
-          <input
-            type="number"
-            inputMode="numeric"
-            min="1"
-            max="9999"
-            required
-            name="year"
-            defaultValue={Number(year) || currentYear}
-          />
-        </label>
-        <label>
-          月
-          <select name="month" defaultValue={month ?? ""}>
-            <option value="">年全体</option>
-            {Array.from({ length: 12 }, (_, i) => i + 1).map((n) => (
-              <option key={n} value={String(n).padStart(2, "0")}>
-                {n}月
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="submit">表示</button>
-      </form>
-      <button type="button" disabled={!value} onClick={() => change("")}>
-        全期間
+        {loading ? "読み込み中…" : period || "絞り込み"}
       </button>
-      <button
-        type="button"
-        disabled={value === "unknown"}
-        onClick={() => change("unknown")}
-      >
-        撮影日不明
-      </button>
-    </details>
+      <dialog id="calendar" ref={sheet} aria-labelledby="calendarTitle">
+        <div className="toolbar">
+          <h2 id="calendarTitle">絞り込み</h2>
+          <button
+            type="button"
+            aria-label="閉じる"
+            onClick={() => sheet.current?.close()}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+        <button type="button" aria-pressed={!value} onClick={() => select("")}>
+          全期間
+        </button>
+        <div className="year">
+          <button
+            type="button"
+            aria-label="前年"
+            disabled={!valid || n === 1}
+            onClick={() => setDraft(String(n - 1))}
+          >
+            ‹
+          </button>
+          <label>
+            <input
+              aria-label="年"
+              inputMode="numeric"
+              maxLength={4}
+              value={draft}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setDraft(e.target.value.replace(/[^0-9]/g, ""))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && valid) e.currentTarget.blur();
+              }}
+            />
+            年
+          </label>
+          <button
+            type="button"
+            aria-label="翌年"
+            disabled={!valid || n === 9999}
+            onClick={() => setDraft(String(n + 1))}
+          >
+            ›
+          </button>
+        </div>
+        <div className="months">
+          {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => {
+            const date = `${key}-${String(m).padStart(2, "0")}`;
+            return (
+              <button
+                type="button"
+                key={m}
+                aria-pressed={date === value}
+                disabled={!valid}
+                onClick={() => select(date)}
+              >
+                {m}月
+              </button>
+            );
+          })}
+        </div>
+        <button
+          type="button"
+          disabled={!valid}
+          aria-pressed={value === key}
+          onClick={() => select(key)}
+        >
+          {valid ? `${n}年のすべて` : "1〜9999年を入力してください"}
+        </button>
+        <button
+          type="button"
+          aria-pressed={value === "unknown"}
+          onClick={() => select("unknown")}
+        >
+          撮影日不明
+        </button>
+      </dialog>
+    </>
   );
 }
 function App() {
@@ -641,7 +694,7 @@ function App() {
         ))}
       </nav>
       {page && !chosen && (
-        <Period key={period} value={period} change={changePeriod} />
+        <Period loading={loading} value={period} change={changePeriod} />
       )}
       {page && !period && !items.length && (
         <div className="empty">
