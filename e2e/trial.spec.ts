@@ -20,7 +20,7 @@ test("settings reset requires confirmation, clears only the catalog and allows a
     await page.locator("#pick").click();
     await page.locator("#pickFiles").click();
     await (await choose).setFiles("tests/fixtures/night.jpg");
-    await page.getByText("バックアップ開始").click();
+    await page.getByText("未保存分をバックアップ").click();
     await expect(page.locator("#total")).toHaveText("完了・保存済み 1件");
     await page.locator("#transferAction").click();
     await expect(page.locator("section img")).toHaveCount(1);

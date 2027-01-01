@@ -591,7 +591,7 @@ export class Backup extends Component<Props, State> {
                     : progress
                       ? "バックアップ完了"
                       : panel
-                        ? "追加内容の確認"
+                        ? "バックアップ候補"
                         : "写真・動画を追加"}
               </h2>
               <button
@@ -603,6 +603,11 @@ export class Backup extends Component<Props, State> {
                 閉じる
               </button>
             </div>
+            {!panel && !scanning && (
+              <p>
+                端末で写真やフォルダを選んでください。選んだ中から、まだ保存していないものだけをバックアップします。
+              </p>
+            )}
             <div
               className={panel ? "compact" : "methods"}
               hidden={!!progress || running}
@@ -660,8 +665,13 @@ export class Backup extends Component<Props, State> {
                     ? processed === progress.total
                       ? `完了・保存済み ${processed}件`
                       : `処理済み ${processed} / ${progress.total}件（${Math.floor((processed * 100) / progress.total)}%）`
-                    : `${selected}件 ・ ${size(bytes)}`}
+                    : `候補 ${selected}件 ・ ${size(bytes)}`}
                 </p>
+                {!progress && !!available && (
+                  <p id="matching">
+                    開始後に内容を照合し、保存済みのものはスキップします。新規の写真・動画は自分だけに表示されます。
+                  </p>
+                )}
                 <div id="details" hidden={!progress}>
                   <progress
                     id="progress"
@@ -693,7 +703,7 @@ export class Backup extends Component<Props, State> {
                       ? "一時停止"
                       : resume
                         ? "再開"
-                        : "バックアップ開始"}
+                        : "未保存分をバックアップ"}
                   </button>
                 </div>
               </div>
@@ -712,10 +722,17 @@ export class Backup extends Component<Props, State> {
                 {skipped > 0 &&
                   `対象外 ${skipped}件（非対応形式・空・15 GB超）`}
               </p>
-              <details id="choices" hidden={!candidates.length}>
-                <summary>項目を確認（{candidates.length}件）</summary>
+              <details
+                id="choices"
+                key={candidates.length ? "items" : "empty"}
+                hidden={!candidates.length}
+              >
+                <summary>
+                  {progress ? "処理の内訳" : "選択を変更"}（{candidates.length}
+                  件）
+                </summary>
                 <div className="toolbar">
-                  <label>
+                  <label hidden={running || !available}>
                     <input
                       type="checkbox"
                       id="all"
@@ -806,6 +823,9 @@ export class Backup extends Component<Props, State> {
                 <span aria-live="polite">
                   {complete ? "完了" : resume ? "一時停止中" : "バックアップ中"}{" "}
                   {processed} / {progress.total}件
+                  {!complete &&
+                    progress.duplicates > 0 &&
+                    `（保存済み ${progress.duplicates}件）`}
                 </span>
                 <progress
                   aria-label="バックアップの進捗"

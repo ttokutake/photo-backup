@@ -36,7 +36,7 @@ test("folder selection is recursive, additive, private until start and content-d
   await button.click();
   const picker = await open;
   await picker.setFiles(folder);
-  await expect(page.locator("#total")).toHaveText("2件 ・ 269 KB");
+  await expect(page.locator("#total")).toHaveText("候補 2件 ・ 269 KB");
   await expect(page.locator("#excluded")).toContainText("対象外 2件");
   await expect(page.locator("#all")).toBeChecked();
   await page.locator("#choices summary").click();
@@ -110,7 +110,7 @@ test("large selections keep a bounded page and do not open file bodies", async (
   console.log("folder selection", measure);
   expect(measure.early).toContain("0 / 5000件");
   expect(measure).toMatchObject({ rows: 50, reads: 0, overflow: false });
-  await expect(page.locator("#total")).toHaveText("5000件 ・ 5.1 MB");
+  await expect(page.locator("#total")).toHaveText("候補 5000件 ・ 5.1 MB");
   await page.locator("#choices summary").click();
   await page.locator("#candidates input").first().uncheck();
   await page.locator("#nextPage").click();
