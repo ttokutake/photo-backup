@@ -267,7 +267,10 @@ export class Household extends DurableObject<Bindings> {
         this.busy.delete(id);
       }
     }
-    if (path === "/api/shares" && req.method === "PUT") {
+    if (
+      path === "/api/shares" &&
+      (req.method === "PUT" || req.method === "DELETE")
+    ) {
       if (!epoch || !req.headers.has("X-Photo-Generation")) return empty(409);
       if (!sized(req, 4096)) return empty(413);
       const ids = await req.json<unknown>().catch(() => null);
@@ -282,7 +285,7 @@ export class Household extends DurableObject<Bindings> {
       )
         return empty(400);
       if (ids.some((id) => this.busy.has(id))) return empty(404);
-      // 初期化や削除との競合時に一部だけ共有しないよう、同じ文で全件を確認する。
+      // 初期化や削除との競合時に一部だけ更新しないよう、同じ文で全件を確認する。
       const result = this.sql.exec(
         `WITH targets AS (
           SELECT id FROM media WHERE id IN (SELECT value FROM json_each(?))
@@ -294,7 +297,9 @@ export class Household extends DurableObject<Bindings> {
         RETURNING id`,
         JSON.stringify(ids),
         owner,
-        `${epoch}:${owner === "a" ? "b" : "a"}`,
+        req.method === "DELETE"
+          ? null
+          : `${epoch}:${owner === "a" ? "b" : "a"}`,
         ids.length,
         owner,
         stamp,
