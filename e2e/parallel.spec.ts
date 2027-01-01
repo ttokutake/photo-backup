@@ -84,7 +84,7 @@ test("同じ内容の別名だけを待たせ、独立した3枚目を先に保�
     expect(readFileSync(`.seed/${id}.jpg.trace`, "utf8")).toBe("PUT\n");
 });
 
-for (const mode of ["手動停止", "再読込", "409", "507"]) {
+for (const mode of ["手動停止", "再読込", "期限切れ", "409", "507"]) {
   test(`並行中の${mode}後は受領済みの原本を再送しない`, async ({
     page,
   }, info) => {
@@ -112,18 +112,31 @@ for (const mode of ["手動停止", "再読込", "409", "507"]) {
     await page.locator("#begin").click();
     await expect.poll(() => finishes).toBe(2);
     const action = page.locator("#transferAction");
-    if (mode === "手動停止" || mode === "再読込") await action.click();
+    const reload = mode === "再読込" || mode === "期限切れ";
+    const record = () =>
+      page.evaluate(() => localStorage.getItem("photo-backup:resume:1"));
+    if (mode === "期限切れ") {
+      await page.clock.setFixedTime(Date.now() + 86_401_000);
+      await expect(action).toHaveText("一時停止");
+      expect(await record()).toBeTruthy();
+    }
+    if (mode === "手動停止" || reload) await action.click();
     await expect(action).toHaveText("再開");
     if (mode === "507")
       await expect(page.locator("#stage")).toContainText("容量不足");
     paused = false;
     gate.resolve();
     expect([checks, parts]).toEqual([2, 2]);
-    if (mode === "再読込") {
+    if (reload) {
       await page.reload();
       await page.locator("#pick").click();
-      await expect(page.locator("#resumeRecord")).toContainText("0 / 2");
-      await expect(page.locator("#resumeRecord")).not.toContainText(".jpg");
+      if (mode === "期限切れ") {
+        await expect.poll(record).toBeNull();
+        await expect(page.locator("#resumeRecord")).toHaveCount(0);
+      } else {
+        await expect(page.locator("#resumeRecord")).toContainText("0 / 2");
+        await expect(page.locator("#resumeRecord")).not.toContainText(".jpg");
+      }
       const open = page.waitForEvent("filechooser");
       await page.locator("#folder").click();
       await (await open).setFiles(folder);
