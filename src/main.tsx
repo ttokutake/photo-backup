@@ -308,6 +308,7 @@ function App() {
   const [page, setPage] = useState<Page>();
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [saved, setSaved] = useState(false);
   const [filter, setFilter] = useState(0);
   const [chosen, choose] = useState<Set<string>>();
   const [preview, show] = useState<Preview>();
@@ -332,6 +333,7 @@ function App() {
   const clear = useCallback((preserve = false) => {
     pending.current?.abort();
     backup.current?.clear(preserve);
+    setSaved(false);
     setPage(undefined);
     choose(undefined);
     show(undefined);
@@ -349,8 +351,10 @@ function App() {
       replace?: Page;
     } = {}) => {
       // 撮影年月の変更と保存結果の反映では、表示中の一覧と転送キューを保つ。
-      if (replace) pending.current?.abort();
-      else if (!previous) clear(preserve);
+      if (replace) {
+        pending.current?.abort();
+        setSaved(false);
+      } else if (!previous) clear(preserve);
       if (document.hidden) return;
       setLoading(true);
       const controller = new AbortController();
@@ -390,7 +394,7 @@ function App() {
         )
           throw Error();
         if (replace && replace.catalogId !== catalogId) throw Error();
-        if (replace) {
+        if (replace && replace.period !== period) {
           choose(undefined);
           show(undefined);
         }
@@ -427,6 +431,18 @@ function App() {
       window.removeEventListener("pagehide", hide);
     };
   }, [clear, load]);
+  useLayoutEffect(() => {
+    if (!saved || !page || loading || preview || chosen) return;
+    // 読み込んだ続きや閲覧位置を先頭ページの差し替えで失わないようにする。
+    const update = () => {
+      if (window.scrollY > 0) return;
+      window.removeEventListener("scroll", update);
+      void load({ replace: page });
+    };
+    window.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => window.removeEventListener("scroll", update);
+  }, [saved, page, loading, preview, chosen, load]);
   const items = page?.items ?? [];
   const shown = items.filter(
     (item) =>
@@ -435,7 +451,7 @@ function App() {
   const visible = new Set(shown.map((item) => item.id));
   const refresh = () => void load();
   const period = page?.period ?? "";
-  const reflect = (value = period) => {
+  const changePeriod = (value: string) => {
     requestedPeriod.current = value;
     void load({ replace: page });
   };
@@ -451,7 +467,7 @@ function App() {
       member={page?.member ?? ""}
       local={page?.local ?? false}
       refresh={refresh}
-      reflect={reflect}
+      onSaved={() => setSaved(true)}
     >
       <div className="toolbar" id="selection" hidden={!chosen}>
         <button type="button" onClick={() => choose(undefined)}>
@@ -493,7 +509,7 @@ function App() {
         ))}
       </nav>
       {page && !chosen && (
-        <Period key={period} value={period} change={reflect} />
+        <Period key={period} value={period} change={changePeriod} />
       )}
       {page && !period && !items.length && (
         <div className="empty">

@@ -84,7 +84,7 @@ type Props = {
   member: string;
   local: boolean;
   refresh: () => void;
-  reflect: () => void;
+  onSaved: () => void;
   children: ReactNode;
 };
 function empty() {
@@ -293,11 +293,13 @@ export class Backup extends Component<Props, State> {
       this.addition.current?.close();
     } else this.clear();
   };
-  private finish = () => {
-    if (this.run || this.state.resume) return;
-    const saved = this.state.progress?.saved;
+  private discard = () => {
+    if (this.run) return;
+    if (!this.state.progress || this.state.resume) {
+      if (this.state.candidates.some((c) => c.status === "完了"))
+        this.props.onSaved();
+    }
     this.clear();
-    if (saved) this.props.reflect();
   };
   private choose = (source: HTMLInputElement | null) => {
     this.openedBy = this.props.member;
@@ -405,6 +407,8 @@ export class Backup extends Component<Props, State> {
     );
     if (controller !== this.run?.controller) return;
     this.run = undefined;
+    if (!stopped && queue.some((c) => c.status === "完了"))
+      this.props.onSaved();
     this.setState({
       candidates: queue,
       running: false,
@@ -495,8 +499,9 @@ export class Backup extends Component<Props, State> {
             type="button"
             id="pick"
             aria-haspopup="dialog"
-            disabled={busy || !!progress}
+            disabled={busy || resume}
             onClick={() => {
+              if (complete) this.clear();
               this.dismissed = false;
               this.addition.current?.showModal();
             }}
@@ -671,9 +676,7 @@ export class Backup extends Component<Props, State> {
                     type="button"
                     id="clearFiles"
                     disabled={busy}
-                    onClick={() =>
-                      candidates.some((c) => c.done) ? refresh() : this.clear()
-                    }
+                    onClick={this.discard}
                   >
                     候補をクリア
                   </button>
@@ -761,15 +764,9 @@ export class Backup extends Component<Props, State> {
                 type="button"
                 id="transferAction"
                 disabled={!complete && actionDisabled}
-                onClick={complete ? this.finish : this.start}
+                onClick={complete ? this.discard : this.start}
               >
-                {complete
-                  ? progress.saved
-                    ? "一覧に反映"
-                    : "閉じる"
-                  : running
-                    ? "一時停止"
-                    : "再開"}
+                {complete ? "閉じる" : running ? "一時停止" : "再開"}
               </button>
             </aside>
           )}

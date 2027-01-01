@@ -484,11 +484,72 @@ test("転送中の一覧操作と完了後の反映でキューを重複させ�
   gate.resolve();
   await expect(dock).toContainText("新規 1 ・ 保存済み 1");
   await expect(page.locator("#preview")).toBeVisible();
-  await page.locator("#preview form button").first().click();
   expect(writes).toEqual(["POST", "PUT", "PUT", "POST"]);
   expect(lists).toEqual(["", "?period=unknown"]);
-  await page.getByRole("button", { name: "一覧に反映" }).click();
+  await page.locator("#preview form button").first().click();
   await expect(page.locator("section button")).toHaveCount(4);
   expect(lists).toEqual(["", "?period=unknown", "?period=unknown"]);
+  await page.locator("#transferAction").click();
   await expect(dock).toBeHidden();
+});
+
+test("新規保存後も選択とスクロールを保ち、先頭で一度だけ自動更新する", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 520 });
+  let lists = 0;
+  const refresh = Promise.withResolvers<void>();
+  await page.route("**/api/media", async (route) => {
+    if (++lists === 2) await refresh.promise;
+    const response = await route.fetch();
+    const rows = await response.json();
+    const sample = rows.find((item: { id: string }) => item.id === "dawn");
+    await route.fulfill({
+      response,
+      json: [
+        ...rows,
+        ...Array.from({ length: 30 }, (_, i) => ({
+          ...sample,
+          id: `extra-${i}`,
+          preview: false,
+        })),
+      ],
+    });
+  });
+  await setup(page, "wifi");
+  const finish = Promise.withResolvers<void>();
+  await page.route("**/api/uploads/*/finish", async (route) => {
+    await finish.promise;
+    await route.continue();
+  });
+  const photos = page.locator("nav").getByText("写真", { exact: true });
+  await photos.click();
+  const dawn = page.locator("[data-id=dawn]");
+  const image = await dawn.locator("img").elementHandle();
+  await page.locator("#files").setInputFiles(jpeg);
+  await page.locator("#begin").click();
+  await dawn.press("Shift+Enter");
+  const y = await page.evaluate(() => {
+    window.scrollTo(0, 320);
+    return scrollY;
+  });
+  expect(y).toBeGreaterThan(0);
+  finish.resolve();
+  await expect(page.locator("#transfer")).toContainText("新規 1");
+  await expect(dawn).toHaveAttribute("aria-pressed", "true");
+  expect(lists).toBe(1);
+  expect(await page.evaluate(() => scrollY)).toBe(y);
+  await page.getByText("選択終了").click();
+  await expect(photos).toHaveAttribute("aria-pressed", "true");
+  expect(lists).toBe(1);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect.poll(() => lists).toBe(2);
+  await expect(dawn).toBeVisible();
+  await expect(page.locator("#loadingTiles")).toHaveCount(0);
+  refresh.resolve();
+  await expect(page.locator("section button")).toHaveCount(34);
+  await expect(photos).toHaveAttribute("aria-pressed", "true");
+  expect(await image?.evaluate((el) => el.isConnected)).toBe(true);
+  await page.locator("#transferAction").click();
+  expect(lists).toBe(2);
 });
