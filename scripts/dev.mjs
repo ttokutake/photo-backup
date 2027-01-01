@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { Readable } from "node:stream";
 import { Miniflare } from "miniflare";
+import { direct, experiment } from "./direct.mjs";
 import { bindings, verified } from "./signature.mjs";
 import { storage } from "./storage.mjs";
 
@@ -22,6 +23,7 @@ const test = process.env.PHOTO_E2E === "1";
 mkdirSync(".wrangler", { recursive: true });
 const directory = test ? mkdtempSync(".wrangler/test-") : ".wrangler/s3";
 const saved = storage(`${directory}/objects`);
+const trial = test ? await direct(saved) : null;
 async function object(request) {
   if (!(await verified(request))) return new Response(null, { status: 403 });
   const url = new URL(request.url);
@@ -90,6 +92,7 @@ async function object(request) {
 const entry = `import worker from "./worker.js"
 import {Household} from "./worker.js"
 export {Household}
+${trial ? `export const DirectHousehold=(${experiment.toString()})(Household)` : ""}
 export class Unseeded extends Household {
  constructor(ctx,env){super(ctx,{...env,SEED:undefined})}
 }
@@ -104,7 +107,7 @@ export default {async fetch(req,env){
  const emails=["a","b"].map(address)
  if(${test ? 'req.headers.has("x-reverse")' : "false"})emails.reverse()
  const space=${test ? 'req.headers.get("x-test-space") || "gallery"' : '"local"'}
- const HOUSEHOLD={getByName(name){return (${test} && space.startsWith("trial-")?env.UNSEEDED:env.HOUSEHOLD).getByName(space==="local"?JSON.stringify(["a","b"]):JSON.stringify([space,name]))}}
+ const HOUSEHOLD={getByName(name){return (${trial ? 'space.startsWith("direct-")?env.EXPERIMENT:' : ""}${test} && space.startsWith("trial-")?env.UNSEEDED:env.HOUSEHOLD).getByName(space==="local"?JSON.stringify(["a","b"]):JSON.stringify([space,name]))}}
  let reads=0
  const OBJECTS={fetch(...args){reads++;return env.OBJECTS.fetch(...args)}}
  const SHARE_EPOCH=${test ? 'req.headers.get("x-test-epoch") ?? "initial"' : '"initial"'}
@@ -113,6 +116,7 @@ export default {async fetch(req,env){
   const media=new URL(req.url).pathname.startsWith("/api/")
   if(!media || result.status===304)await env.SHELL_LOG.fetch("https://local.invalid/",{method:"POST",body:media?"thumb304":result.status===304?"304":String((await result.clone().arrayBuffer()).byteLength)})
  }
+ ${trial ? `if(req.headers.get("x-test-space")?.startsWith("direct-"))result.headers.set("Content-Security-Policy",result.headers.get("Content-Security-Policy")+"; connect-src 'self' ${trial.base}");` : ""}
  result.headers.set("X-Mock-Reads",String(reads))
  return result
 }}`;
@@ -139,6 +143,9 @@ const runtime = new Miniflare({
           },
         },
         exports: {
+          ...(trial
+            ? { DirectHousehold: { type: "durable-object", storage: "sqlite" } }
+            : {}),
           Unseeded: { type: "durable-object", storage: "sqlite" },
           Household: { type: "durable-object", storage: "sqlite" },
         },
@@ -167,6 +174,16 @@ const runtime = new Miniflare({
               return new Response(null);
             },
           },
+          ...(trial
+            ? {
+                EXPERIMENT: {
+                  type: "durable-object",
+                  worker: config.name,
+                  exportName: "DirectHousehold",
+                },
+                DIRECT: { type: "fetcher", handler: trial.handler },
+              }
+            : {}),
           OBJECTS: { type: "fetcher", handler: object },
         },
       },
