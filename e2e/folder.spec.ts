@@ -42,7 +42,7 @@ test("folder selection is recursive, additive, private until start and content-d
   await page.locator("#choices summary").click();
   await page.getByLabel(/nested\/video.mp4/).uncheck();
   const second = page.waitForEvent("filechooser");
-  await button.click();
+  await page.getByRole("button", { name: "別のフォルダを追加" }).click();
   await (await second).element().dispatchEvent("cancel");
   await expect(page.locator("#total")).toContainText("1件");
   await page.locator("#directory").setInputFiles(pictures);
@@ -236,3 +236,123 @@ test("Takeout companion supplies only the capture time and never changes origina
   await page.reload();
   await expect(page.locator("section h2")).toHaveText("2024年1月1日");
 });
+
+for (const timing of ["非表示中", "認証待ち", "認証後"]) {
+  test(`フォルダを一度選ぶだけで候補に進む（${timing}）`, async ({ page }) => {
+    await page.goto("/");
+    await page.locator("#pick").click();
+    let opens = 0;
+    const requests: string[] = [];
+    page.on("filechooser", () => opens++);
+    page.on("request", (r) => {
+      const path = new URL(r.url()).pathname;
+      if (
+        r.method() !== "GET" ||
+        path === "/api/media" ||
+        path.endsWith("/original")
+      )
+        requests.push(`${r.method()} ${path}`);
+    });
+    const release = Promise.withResolvers<void>();
+    await page.route("**/api/media", async (route) => {
+      await release.promise;
+      await route.continue();
+    });
+    const visibility = (hidden: boolean) =>
+      page.evaluate((value) => {
+        Object.defineProperty(document, "hidden", {
+          value,
+          configurable: true,
+        });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+    const opening = page.waitForEvent("filechooser");
+    await page.locator("#folder").click();
+    const input = (await opening).element();
+    const select = () =>
+      input.evaluate((node, when) => {
+        const data = new DataTransfer();
+        for (const name of ["a.jpg", "b.jpg"])
+          data.items.add(new File(["x"], name, { type: "image/jpeg" }));
+        if (!(node instanceof HTMLInputElement)) throw Error();
+        node.files = data.files;
+        if (when !== "非表示中") node.dispatchEvent(new Event("input"));
+      }, timing);
+    await visibility(true);
+    if (timing === "非表示中") await select();
+    const checking = page.waitForRequest("**/api/media");
+    await visibility(false);
+    await checking;
+    if (timing === "認証待ち") await select();
+    await expect(page.locator("#addition")).toBeHidden();
+    release.resolve();
+    await expect(page.locator("#addition")).toBeVisible();
+    if (timing === "認証後") {
+      await expect(page.locator("#folder")).toBeHidden();
+      await select();
+    }
+    await expect(page.locator("#total")).toContainText("候補 2件");
+    await input.dispatchEvent("change");
+    await expect(page.locator("#candidates :checked")).toHaveCount(2);
+    await expect(page.locator("#excluded")).toBeHidden();
+    await expect(page.locator("#begin")).toBeEnabled();
+    expect(opens).toBe(1);
+    expect(requests).toEqual(["GET /api/media"]);
+  });
+}
+
+for (const reason of ["世代変更", "認証拒否", "本人変更", "キャンセル"]) {
+  test(`復帰時にフォルダ選択を破棄する（${reason}）`, async ({
+    page,
+  }, info) => {
+    const dir = info.outputPath("DCIM");
+    mkdirSync(dir);
+    copyFileSync("tests/fixtures/night.jpg", join(dir, "photo.jpg"));
+    await page.goto("/");
+    await page.locator("#pick").click();
+    const open = page.waitForEvent("filechooser");
+    await page.locator("#folder").click();
+    const chooser = await open;
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", {
+        value: true,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    if (reason === "本人変更")
+      await page.setExtraHTTPHeaders({ "x-scenario": "b" });
+    else if (reason === "キャンセル")
+      await chooser.element().dispatchEvent("cancel");
+    else {
+      await chooser.setFiles(dir);
+      await page.route("**/api/media", async (route) => {
+        if (reason === "認証拒否") return route.fulfill({ status: 403 });
+        const response = await route.fetch();
+        await route.fulfill({
+          response,
+          headers: {
+            ...response.headers(),
+            "x-photo-generation": randomUUID(),
+          },
+        });
+      });
+    }
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", {
+        value: false,
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    if (reason === "認証拒否")
+      await expect(page.locator("#retry")).toBeVisible();
+    else await expect(page.locator("#pick")).toBeEnabled();
+    if (reason === "本人変更") await chooser.setFiles(dir);
+    if (reason === "キャンセル")
+      await expect(page.locator("#folder")).toBeVisible();
+    else await expect(page.locator("#addition")).toBeHidden();
+    await expect(page.locator("#candidates label")).toHaveCount(0);
+    await expect(page.locator("#begin")).toBeDisabled();
+  });
+}

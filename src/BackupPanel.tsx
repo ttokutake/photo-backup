@@ -197,7 +197,11 @@ export class Backup extends Component<Props, State> {
   private directory = createRef<HTMLInputElement>();
   private scan: FileList | null = null;
   private resumeFile = createRef<HTMLInputElement>();
-  private openedBy = "";
+  private picker?: {
+    source: HTMLInputElement;
+    session: string;
+    pending: boolean;
+  };
   private owner = "";
   private session = "";
   private run?: {
@@ -212,10 +216,18 @@ export class Backup extends Component<Props, State> {
   }
   // ファイル選択時にはバブリングしない change や cancel イベントも発生する。
   private fileChange = (event: Event) => {
-    if (event.currentTarget instanceof HTMLInputElement)
-      void this.add(event.currentTarget);
+    const source = event.currentTarget;
+    if (!(source instanceof HTMLInputElement)) return;
+    if (
+      source === this.directory.current &&
+      !source.files?.length &&
+      (event.type === "input" || this.picker?.pending === false)
+    )
+      return;
+    void this.add(source);
   };
   componentDidMount() {
+    this.directory.current?.addEventListener("input", this.fileChange);
     for (const input of [
       this.files.current,
       this.directory.current,
@@ -230,6 +242,7 @@ export class Backup extends Component<Props, State> {
     network()?.addEventListener("change", this.checkConnection);
   }
   componentWillUnmount() {
+    this.directory.current?.removeEventListener("input", this.fileChange);
     this.decision?.resolve(false);
     for (const input of [
       this.files.current,
@@ -291,6 +304,17 @@ export class Backup extends Component<Props, State> {
       if (!this.props.member) return;
       this.checkConnection();
       this.release();
+      // OS からの復帰時は change より先に選択結果が届く場合もある。
+      const picker = this.picker;
+      if (same && picker?.pending && picker.source === this.directory.current)
+        queueMicrotask(() => {
+          if (
+            picker === this.picker &&
+            picker.pending &&
+            picker.source.files?.length
+          )
+            void this.add(picker.source);
+        });
     });
   }
   clear(preserve = false) {
@@ -322,6 +346,7 @@ export class Backup extends Component<Props, State> {
     this.run = undefined;
     this.release();
     this.dismissed = false;
+    this.invalidatePicker();
     this.scan = null;
     for (const source of [
       this.files.current,
@@ -439,7 +464,17 @@ export class Backup extends Component<Props, State> {
     this.settings.current?.showModal();
   };
   private dismissed = false;
+  private invalidatePicker() {
+    if (!this.picker?.pending) return;
+    // 閉じた後や利用者変更後に届いた選択結果も、次の明示的な選択まで受け取らない。
+    this.picker.session = "";
+    this.picker.pending = false;
+  }
   private dismiss = () => {
+    if (this.picker?.pending) {
+      this.invalidatePicker();
+      this.setState({ scanning: "" });
+    }
     if (this.state.candidates.length) {
       this.dismissed = true;
       this.addition.current?.close();
@@ -456,22 +491,45 @@ export class Backup extends Component<Props, State> {
     this.clear();
   };
   private choose = (source: HTMLInputElement | null) => {
-    this.openedBy = this.session;
+    if (!source || this.picker?.pending) return;
+    this.picker = { source, session: this.session, pending: true };
     this.setState({
       scanning: "ファイル選択中 ・ 未送信",
     });
-    source?.click();
+    source.click();
   };
-  private cancel = () => {
-    this.openedBy = "";
+  private cancel = (event?: Event) => {
+    if (
+      this.scan ||
+      (event &&
+        (!this.picker?.pending || event.currentTarget !== this.picker.source))
+    )
+      return;
+    if (this.picker) this.picker.source.value = "";
+    this.picker = undefined;
     this.setState({ scanning: "" });
   };
   private add = async (source: HTMLInputElement) => {
     const files = source.files;
-    const changed = this.openedBy && this.openedBy !== this.session;
-    this.openedBy = "";
     if (this.scan) return;
-    if (!files || this.run || !this.owner || changed) {
+    const picker = this.picker;
+    if (
+      (picker?.pending && picker.source !== source) ||
+      (picker?.source === source && picker.session !== this.session)
+    ) {
+      source.value = "";
+      return;
+    }
+    // 再認証中は入力欄に結果を残し、本人・目録・世代が一致したときだけ読む。
+    if (
+      picker?.pending &&
+      source === this.directory.current &&
+      files?.length &&
+      (document.hidden || !this.props.member)
+    )
+      return;
+    if (picker) picker.pending = false;
+    if (!files || this.run || !this.owner) {
       source.value = "";
       this.setState({ scanning: "" });
       return;
@@ -591,6 +649,7 @@ export class Backup extends Component<Props, State> {
       !this.props.catalogId ||
       !this.props.generation ||
       this.scan ||
+      this.picker?.pending ||
       connection(wifi).blocked ||
       !candidates.some((c) => c.checked && !c.done)
     )
@@ -682,6 +741,7 @@ export class Backup extends Component<Props, State> {
       notice +
       (temporary ? " 設定を保存できません。次回も確認してください。" : "");
     const busy = !active || running || reading || this.state.resetting;
+    const waiting = !!this.picker?.pending;
     const panel = !reading && !!(candidates.length || skipped || emptyFolder);
     let selected = 0,
       bytes = 0,
@@ -699,7 +759,8 @@ export class Backup extends Component<Props, State> {
     const complete = !!progress && !running && !resume;
     const actionDisabled = running
       ? !!stopping
-      : !selected ||
+      : waiting ||
+        !selected ||
         blocked ||
         busy ||
         !this.props.generation ||
@@ -813,48 +874,8 @@ export class Backup extends Component<Props, State> {
                 閉じる
               </button>
             </div>
-            <div
-              className={panel ? "compact" : "methods"}
-              hidden={!!progress || running}
-            >
-              <button
-                type="button"
-                id="pickFiles"
-                disabled={busy}
-                onClick={() => this.choose(this.files.current)}
-              >
-                <Icon name="photo" />
-                写真・動画を選ぶ
-              </button>
-              <input
-                id="files"
-                ref={this.files}
-                type="file"
-                accept="image/*,video/*"
-                multiple
-                hidden
-              />
-              <input
-                id="directory"
-                ref={this.directory}
-                type="file"
-                {...{ webkitdirectory: "" }}
-                multiple
-                hidden
-              />
-              <button
-                type="button"
-                id="folder"
-                hidden={!supportsFolder}
-                disabled={busy}
-                onClick={() => this.choose(this.directory.current)}
-              >
-                <Icon name="folder" />
-                フォルダから一括追加
-              </button>
-            </div>
             <input type="file" id="resumeFile" hidden ref={this.resumeFile} />
-            {checkpoint && (
+            {checkpoint && !waiting && (
               <section id="resumeRecord">
                 <strong>
                   前回の続き ・ {checkpoint.processed} / {checkpoint.total}
@@ -1050,6 +1071,48 @@ export class Backup extends Component<Props, State> {
                   </button>
                 </div>
               </details>
+            </div>
+            <div
+              className={panel ? "compact" : "methods"}
+              hidden={!!progress || running || waiting || reading}
+            >
+              <button
+                type="button"
+                id="pickFiles"
+                disabled={busy}
+                onClick={() => this.choose(this.files.current)}
+              >
+                <Icon name="photo" />
+                写真・動画を選ぶ
+              </button>
+              <input
+                id="files"
+                ref={this.files}
+                type="file"
+                accept="image/*,video/*"
+                multiple
+                hidden
+              />
+              <input
+                id="directory"
+                ref={this.directory}
+                type="file"
+                {...{ webkitdirectory: "" }}
+                multiple
+                hidden
+              />
+              <button
+                type="button"
+                id="folder"
+                hidden={!supportsFolder}
+                disabled={busy}
+                onClick={() => this.choose(this.directory.current)}
+              >
+                <Icon name="folder" />
+                {candidates.length
+                  ? "別のフォルダを追加"
+                  : "フォルダから一括追加"}
+              </button>
             </div>
           </dialog>
           <div id="library">{children}</div>
