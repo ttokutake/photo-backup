@@ -322,16 +322,16 @@ for (const status of [503, 403, 200, 0])
 test("並行中の429は該当写真だけ待ち、もう一方の確定分は送らない", async ({
   page,
 }) => {
-  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
-  await pick(page);
-  await page.locator("#files").setInputFiles({
-    name: "second.jpg",
-    mimeType: "image/jpeg",
-    buffer: Buffer.concat([
-      readFileSync("tests/fixtures/night.jpg"),
-      Buffer.from([1]),
-    ]),
-  });
+  await page.setExtraHTTPHeaders({ "x-test-space": `trial-${randomUUID()}` });
+  await page.goto("/");
+  await page.locator("#pick").click();
+  const open = page.waitForEvent("filechooser");
+  await page.locator("#pickFiles").click();
+  await (await open).setFiles([
+    "tests/fixtures/night.jpg",
+    "tests/fixtures/dawn.jpg",
+  ]);
+  await expect(page.locator("#total")).toContainText("候補 2件");
   let parts = 0,
     checks = 0;
   page.on("request", (r) => {
