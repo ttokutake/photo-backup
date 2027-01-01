@@ -77,15 +77,24 @@ test("手動停止は画面復帰で解除せず、再開時は完了済みの�
   page,
 }) => {
   test.setTimeout(60000);
-  await select(page);
-  await page.locator("#files").setInputFiles({
-    name: "film.mp4",
-    mimeType: "video/mp4",
-    buffer: Buffer.concat([
-      readFileSync("tests/fixtures/dune.mp4"),
-      Buffer.alloc(block),
-    ]),
-  });
+  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+  await page.goto("/");
+  await expect(page.locator("#pick")).toBeEnabled();
+  await page.locator("#files").setInputFiles([
+    {
+      name: "night.jpg",
+      mimeType: "image/jpeg",
+      buffer: readFileSync("tests/fixtures/night.jpg"),
+    },
+    {
+      name: "film.mp4",
+      mimeType: "video/mp4",
+      buffer: Buffer.concat([
+        readFileSync("tests/fixtures/dune.mp4"),
+        Buffer.alloc(block),
+      ]),
+    },
+  ]);
   const writes: string[] = [];
   page.on("request", (r) => {
     if (r.method() !== "GET") writes.push(r.url().split("/").pop() ?? "");

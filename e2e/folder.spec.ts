@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
-test("folder selection is recursive, additive, private until start and content-deduplicated", async ({
+test("フォルダを選び直しても候補は混ざらず、開始後に内容の重複を除く", async ({
   page,
   request,
   baseURL,
@@ -21,6 +21,7 @@ test("folder selection is recursive, additive, private until start and content-d
     join(folder, "Camera", "nested", "video.mp4"),
   );
   copyFileSync("tests/fixtures/night.jpg", join(pictures, "copy.jpg"));
+  copyFileSync("tests/fixtures/night.jpg", join(pictures, "same.jpg"));
   writeFileSync(join(folder, "empty.jpg"), "");
   writeFileSync(join(folder, "notes.txt"), "private");
   const space = { "x-test-space": randomUUID() };
@@ -42,12 +43,19 @@ test("folder selection is recursive, additive, private until start and content-d
   await page.locator("#choices summary").click();
   await page.getByLabel(/nested\/video.mp4/).uncheck();
   const second = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "別のフォルダを追加" }).click();
+  await expect(page.locator("#pickFiles")).toBeHidden();
+  await page.getByRole("button", { name: "フォルダを選び直す" }).click();
   await (await second).element().dispatchEvent("cancel");
   await expect(page.locator("#total")).toContainText("1件");
-  await page.locator("#directory").setInputFiles(pictures);
-  await expect(page.locator("#candidates :checked")).toHaveCount(2);
   await expect(page.getByLabel(/video.mp4/)).not.toBeChecked();
+  await page.locator("#files").setInputFiles("tests/fixtures/night.jpg");
+  await expect(page.getByLabel(/video.mp4/)).not.toBeChecked();
+  const replacement = page.waitForEvent("filechooser");
+  await page.locator("#folder").click();
+  await (await replacement).setFiles(pictures);
+  await expect(page.locator("#candidates :checked")).toHaveCount(2);
+  await expect(page.getByLabel(/video.mp4/)).toHaveCount(0);
+  await expect(page.locator("#excluded")).toBeHidden();
   expect(writes).toEqual([]);
   await page.locator("#begin").click();
   await expect(page.locator("#total")).toHaveText("完了・保存済み 2件", {
@@ -131,11 +139,15 @@ test("empty and unsupported selections never enable backup", async ({
   await page.locator("#directory").dispatchEvent("change");
   await expect(page.locator("#excluded")).toContainText("ありません");
   await expect(page.locator("#begin")).toBeDisabled();
+  await expect(page.locator("#pickFiles")).toBeHidden();
+  await page.locator("#dismiss").click();
+  await page.locator("#pick").click();
   await page.locator("#files").setInputFiles({
     name: "notes.txt",
     mimeType: "text/plain",
     buffer: Buffer.from("ignored"),
   });
+  await expect(page.locator("#folder")).toBeHidden();
   await expect(page.locator("#excluded")).toContainText("対象外 1件");
   await expect(page.locator("#begin")).toBeDisabled();
   await page.locator("#dismiss").click();
@@ -356,3 +368,44 @@ for (const reason of ["世代変更", "認証拒否", "本人変更", "キャン
     await expect(page.locator("#begin")).toBeDisabled();
   });
 }
+
+test("個別選択では別経路を隠し、取消と閉じ直しで選択を維持する", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("#pick").click();
+  const calls: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/")) calls.push(r.method());
+  });
+  const pick = async (name: string) => {
+    const opened = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name }).click();
+    return opened;
+  };
+  await (await pick("写真・動画を選ぶ")).setFiles("tests/fixtures/night.jpg");
+  await expect(page.locator("#folder")).toBeHidden();
+  await (await pick("写真・動画を選び直す")).element().dispatchEvent("cancel");
+  await page.locator("#dismiss").click();
+  await page.locator("#pick").click();
+  await expect(page.locator("#folder")).toBeHidden();
+  await expect(page.getByLabel(/night.jpg/)).toBeChecked();
+  await (await pick("写真・動画を選び直す")).setFiles({
+    name: "x.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("x"),
+  });
+  await expect(page.locator("#scanning")).toContainText("元の選択");
+  await expect(page.getByLabel(/night.jpg/)).toBeChecked();
+  await (await pick("写真・動画を選び直す")).setFiles(
+    "tests/fixtures/dune.mp4",
+  );
+  await expect(page.locator("#candidates label")).toHaveCount(1);
+  await expect(page.getByLabel(/dune.mp4/)).toBeChecked();
+  await page.locator("#choices summary").click();
+  await page.locator("#clearFiles").click();
+  await page.locator("#pick").click();
+  await expect(page.locator("#folder")).toBeVisible();
+  await expect(page.locator("#pickFiles")).toBeVisible();
+  expect(calls).toEqual([]);
+});
