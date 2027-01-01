@@ -337,6 +337,37 @@ test("pagination and same-name originals preserve every authorized entry", async
   await expect(page.locator("section button")).toHaveCount(48);
   await page.locator("#more").click();
   await expect(page.locator("section button")).toHaveCount(50);
+  // 2ページ目の選択をまとめて照合し、次ページを読んでも重複させない。
+  const tiles = page.locator("section button");
+  const selected = await tiles.evaluateAll((nodes) =>
+    nodes.slice(48).map((n) => n.getAttribute("data-id")),
+  );
+  await tiles.nth(48).press("Shift+Enter");
+  await tiles.last().tap();
+  await expect(page.locator("output")).toHaveText("2件選択中");
+  const offset = await page.evaluate(() => window.scrollY);
+  expect(offset).toBeGreaterThan(0);
+  const checks: string[][] = [];
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/media")
+      checks.push(url.searchParams.getAll("item"));
+  });
+  for (const hidden of [true, false])
+    await page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { value, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await expect(page.locator("output")).toHaveText("2件選択中");
+  expect(checks).toEqual([[], selected]);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(offset);
+  await page.locator("#more").click();
+  await expect(page.locator("#more")).toBeHidden();
+  await expect(tiles).toHaveCount(50);
+  await expect(page.locator('section button[aria-pressed="true"]')).toHaveCount(
+    2,
+  );
+  await page.getByText("選択終了").click();
   // 2ページ目の1件を復元するために、前のページを順番に取得しない。
   const last = page.locator("section button").last();
   const id = await last.getAttribute("data-id");

@@ -45,7 +45,7 @@ test("別アプリから戻ると本人確認後にスワイプ先の写真だ�
     .toBeGreaterThan(0);
   const original = "/api/media/dawn/original";
   await expect(photo).toHaveAttribute("src", /^blob:/);
-  await expect(page.locator("#metadata")).toHaveCount(0);
+  await expect(page.locator("#title")).toHaveText("夜明けの山");
   const hit = await restored;
   expect(hit.status()).toBe(204);
   expect(hit.headers()["x-mock-reads"]).toBe("0");
