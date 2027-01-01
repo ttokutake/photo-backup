@@ -66,13 +66,15 @@ export function prune(scope: string) {
 async function transform(
   scope: string,
   row: Entry,
-  body: Blob,
-  mode: "encrypt" | "decrypt",
+  body: Blob | ArrayBuffer[],
 ) {
   const key = await secret(`viewer-v1:${scope}`);
-  const chunks: Blob[] = [];
-  const stride = mode === "encrypt" ? block : block + 16;
-  const count = Math.ceil(body.size / stride);
+  // WebKit の一時領域でも利用できるよう、IndexedDB には Blob を渡さない。
+  const chunks: ArrayBuffer[] = [];
+  const mode = Array.isArray(body) ? "decrypt" : "encrypt";
+  const count = Array.isArray(body)
+    ? body.length
+    : Math.ceil(body.size / block);
   if (!count || count > Math.ceil(photoLimit / block)) throw Error();
   for (let i = 0; i < count; i++) {
     const iv = row.iv.slice();
@@ -80,15 +82,17 @@ async function transform(
     const additionalData = encode(
       JSON.stringify([row.id, row.tag, row.type, row.until, i, count]),
     );
-    const input = await body.slice(i * stride, (i + 1) * stride).arrayBuffer();
+    const input = Array.isArray(body)
+      ? body[i]
+      : await body.slice(i * block, (i + 1) * block).arrayBuffer();
     const bytes = await crypto.subtle[mode](
       { name: "AES-GCM", iv, additionalData },
       key,
       input,
     );
-    chunks.push(new Blob([bytes]));
+    chunks.push(bytes);
   }
-  return new Blob(chunks, { type: mode === "encrypt" ? "" : row.type });
+  return chunks;
 }
 export async function lookup(
   scope: string,
@@ -96,20 +100,23 @@ export async function lookup(
 ): Promise<Cached | undefined> {
   try {
     const id = await hash(encode(scope + path));
-    const pair = await transaction(async (entries, bodies) => {
-      const row: Entry | undefined = await read(entries.get(id));
-      if (!row || row.until <= Date.now()) return;
-      const data = await read(bodies.get(id));
-      if (!data) return;
-      return { row, data };
-    });
+    const pair = await Promise.race([
+      new Promise<undefined>((resolve) => setTimeout(resolve, 1000)),
+      transaction(async (entries, bodies) => {
+        const row: Entry | undefined = await read(entries.get(id));
+        if (!row || row.until <= Date.now()) return;
+        const data = await read(bodies.get(id));
+        if (!data) return;
+        return { row, data };
+      }),
+    ]);
     if (!pair) return;
     const { row, data } = pair;
     if (row.id !== id || row.owner !== (await hash(encode(scope)))) return;
     return {
       tag: row.tag,
       until: row.until,
-      blob: await transform(scope, row, data, "decrypt"),
+      blob: new Blob(await transform(scope, row, data), { type: row.type }),
     };
   } catch {
     return;
@@ -142,7 +149,7 @@ export async function save(
       size: blob.size,
       iv: crypto.getRandomValues(new Uint8Array(12)),
     };
-    const data = await transform(scope, row, blob, "encrypt");
+    const data = await transform(scope, row, blob);
     if (current !== revision) return;
     await transaction(async (entries, bodies) => {
       const rows: Entry[] = await read(entries.getAll());

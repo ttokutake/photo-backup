@@ -54,6 +54,7 @@ test("写真の再表示は権限照合のみ。閉じたURLは解放し、失�
   await open(page, "dawn");
   expect(statuses).toEqual([200, 204, 401, 200]);
   await close(page);
+  await expect.poll(() => disk(page)).toEqual([1, 1, jpeg.length]);
   await page.reload();
   await open(page, "dawn");
   expect(reads).toEqual([1, 0, 0, 1, 0]);
@@ -383,9 +384,10 @@ test("複数区間の原本は暗号化して再利用し、端末記録の破�
           cursor.onsuccess = () => {
             const row = cursor.result;
             if (!row) return reject(Error());
-            const original = row.value as Blob;
+            const original = row.value as ArrayBuffer[];
             row.update(original.slice(1));
-            tx.oncomplete = () => resolve(original.size);
+            tx.oncomplete = () =>
+              resolve(original.reduce((sum, part) => sum + part.byteLength, 0));
           };
           db.close();
         };
