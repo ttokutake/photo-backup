@@ -131,6 +131,7 @@ function empty() {
   return {
     checkpoint: undefined as Checkpoint | undefined,
     candidates: [] as Candidate[],
+    folder: undefined as boolean | undefined,
     offset: 0,
     skipped: 0,
     emptyFolder: false,
@@ -468,8 +469,10 @@ export class Backup extends Component<Props, State> {
     if (this.state.candidates.length) {
       this.dismissed = true;
       this.addition.current?.close();
-    } else if (this.state.checkpoint) this.addition.current?.close();
-    else this.clear();
+    } else if (this.state.checkpoint) {
+      this.setState({ folder: undefined, emptyFolder: false, skipped: 0 });
+      this.addition.current?.close();
+    } else this.clear();
   };
   private discard = () => {
     if (this.run) return;
@@ -502,8 +505,11 @@ export class Backup extends Component<Props, State> {
   private add = async (source: HTMLInputElement) => {
     const files = source.files;
     if (this.scan) return;
+    const folder = source === this.directory.current;
     const picker = this.picker;
     if (
+      this.state.started ||
+      (this.state.folder !== undefined && this.state.folder !== folder) ||
       (picker?.pending && picker.source !== source) ||
       (picker?.source === source && picker.session !== this.session)
     ) {
@@ -513,7 +519,7 @@ export class Backup extends Component<Props, State> {
     // 再認証中は入力欄に結果を残し、本人・目録・世代が一致したときだけ読む。
     if (
       picker?.pending &&
-      source === this.directory.current &&
+      folder &&
       files?.length &&
       (document.hidden || !this.props.member)
     )
@@ -528,8 +534,7 @@ export class Backup extends Component<Props, State> {
       this.addition.current?.showModal();
     this.scan = files;
     const total = files.length;
-    const companion =
-      source === this.directory.current ? sidecars(files) : undefined;
+    const companion = folder ? sidecars(files) : undefined;
     let last = 0;
     const additions: Candidate[] = [];
     for (let i = 0; i < total; i++) {
@@ -553,7 +558,7 @@ export class Backup extends Component<Props, State> {
       if (type && file.size && file.size <= maxFile)
         additions.push({
           sidecar: companion?.(file),
-          key: this.state.candidates.length + i + this.state.skipped,
+          key: i,
           file,
           type,
           checked: true,
@@ -562,15 +567,24 @@ export class Backup extends Component<Props, State> {
     }
     source.value = "";
     this.scan = null;
-    this.setState((s) => ({
-      candidates: s.candidates.concat(additions),
-      skipped: s.skipped + total - additions.length,
-      emptyFolder: source === this.directory.current && !total,
+    if (!additions.length && this.state.candidates.length) {
+      this.setState({
+        reading: false,
+        scanning: total
+          ? "対象の写真・動画がないため、元の選択を残しました。"
+          : "",
+      });
+      return;
+    }
+    this.setState({
+      folder,
+      offset: 0,
+      candidates: additions,
+      skipped: total - additions.length,
+      emptyFolder: folder && !total,
       reading: false,
       scanning: "",
-      progress: null,
-      resume: false,
-    }));
+    });
     this.checkConnection();
   };
   private start = async () => {
@@ -991,16 +1005,17 @@ export class Backup extends Component<Props, State> {
             </div>
             <div
               className={panel ? "compact" : "methods"}
-              hidden={!!progress || running || waiting || reading}
+              hidden={started || waiting || reading}
             >
               <button
                 type="button"
                 id="pickFiles"
+                hidden={this.state.folder}
                 disabled={busy}
                 onClick={() => this.choose(this.files.current)}
               >
                 <Icon name="photo" />
-                写真・動画を選ぶ
+                {panel ? "写真・動画を選び直す" : "写真・動画を選ぶ"}
               </button>
               <input
                 id="files"
@@ -1021,14 +1036,12 @@ export class Backup extends Component<Props, State> {
               <button
                 type="button"
                 id="folder"
-                hidden={!supportsFolder}
+                hidden={!supportsFolder || this.state.folder === false}
                 disabled={busy}
                 onClick={() => this.choose(this.directory.current)}
               >
                 <Icon name="folder" />
-                {candidates.length
-                  ? "別のフォルダを追加"
-                  : "フォルダから一括追加"}
+                {panel ? "フォルダを選び直す" : "フォルダから一括追加"}
               </button>
             </div>
           </dialog>
