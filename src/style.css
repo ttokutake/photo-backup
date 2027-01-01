@@ -480,6 +480,19 @@
     text-align: center;
     min-width: 0;
   }
+  #viewer [aria-busy="true"] {
+    color: #d6cfd4;
+    font-size: 14px;
+    animation: photoLoading 0s 300ms backwards;
+  }
+  @keyframes photoLoading {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
   #viewer img,
   #viewer video {
     width: 100%;
