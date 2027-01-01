@@ -767,23 +767,27 @@ function App() {
     void load({ replace: page });
   };
   const selected = chosen ? shown.filter((item) => chosen.has(item.id)) : [];
-  const shareable = selected.filter(
-    (item) => item.mine && !item.shared && !item.deleting,
-  );
+  const owned = selected.filter((item) => item.mine && !item.deleting);
+  const unshared = owned.filter((item) => !item.shared);
+  const revoke = owned.length > 0 && !unshared.length;
+  const shareTargets = revoke ? owned : unshared;
+  const shareLabel = revoke ? "共有解除" : "共有";
   async function shareSelected() {
     if (
       !page?.generation ||
       loading ||
       operation.current?.open ||
-      !shareable.length
+      !shareTargets.length
     )
       return;
     const request = pending.current;
     if (
       !(await backup.current?.ask({
-        title: "パートナーに共有",
-        action: "共有する",
-        message: `自分の未共有の写真・動画 ${shareable.length}件を相手に共有しますか？`,
+        title: revoke ? "パートナーとの共有を解除" : "パートナーに共有",
+        action: revoke ? "共有を解除する" : "共有する",
+        message: revoke
+          ? `自分の写真・動画 ${shareTargets.length}件の共有を解除しますか？`
+          : `自分の未共有の写真・動画 ${shareTargets.length}件を相手に共有しますか？`,
       })) ||
       pending.current !== request ||
       operation.current?.open
@@ -796,13 +800,13 @@ function App() {
     operation.current?.showModal();
     let done = 0;
     try {
-      while (done < shareable.length) {
-        const ids = shareable
+      while (done < shareTargets.length) {
+        const ids = shareTargets
           .slice(done, done + shareBatchSize)
           .map((item) => item.id);
-        setActivity(`共有中 ${done} / ${shareable.length}件`);
+        setActivity(`${shareLabel}中 ${done} / ${shareTargets.length}件`);
         const response = await fetch("/api/shares", {
-          method: "PUT",
+          method: revoke ? "DELETE" : "PUT",
           headers: {
             "X-Photo-Member": page.member,
             "X-Photo-Generation": page.generation,
@@ -816,18 +820,22 @@ function App() {
         if (response.status !== 204) throw Error();
         done += ids.length;
       }
-      const ids = new Set(shareable.map((item) => item.id));
+      const ids = new Set(shareTargets.map((item) => item.id));
       setPage({
         ...page,
         items: page.items.map((item) =>
-          ids.has(item.id) ? { ...item, shared: true } : item,
+          ids.has(item.id) ? { ...item, shared: !revoke } : item,
         ),
       });
-      notify(`${done}件を相手に共有しました。`);
+      notify(
+        revoke
+          ? `${done}件の共有を解除しました。`
+          : `${done}件を相手に共有しました。`,
+      );
     } catch {
       if (signal.aborted) return;
       setMessage(
-        `${done} / ${shareable.length}件の共有を確認しました。残りは一覧で共有状態を確認してください。`,
+        `${done} / ${shareTargets.length}件の${shareLabel}を確認しました。残りは一覧で共有状態を確認してください。`,
       );
       void load({ replace: page });
     } finally {
@@ -953,10 +961,10 @@ function App() {
         <button
           className="share"
           type="button"
-          disabled={!shareable.length || !page?.generation || loading}
+          disabled={!shareTargets.length || !page?.generation || loading}
           onClick={shareSelected}
         >
-          共有
+          {shareLabel}
         </button>
         {selected.length > 0 && selected.every((item) => item.mine) && (
           <button
