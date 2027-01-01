@@ -340,9 +340,17 @@ test("pagination and same-name originals preserve every authorized entry", async
   // 2ページ目の1件を復元するために、前のページを順番に取得しない。
   const last = page.locator("section button").last();
   const id = await last.getAttribute("data-id");
+  const original = `/api/media/${id}/original`;
+  const firstPhoto = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === original,
+  );
   await last.tap();
   const image = page.locator("#viewer img");
-  await expect(image).toHaveAttribute("src", `/api/media/${id}/original`);
+  expect((await firstPhoto).status()).toBe(200);
+  await expect(image).toHaveAttribute("src", /^blob:/);
+  const restored = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === original,
+  );
   const lists: string[] = [];
   page.on("request", (r) => {
     const url = new URL(r.url());
@@ -353,7 +361,8 @@ test("pagination and same-name originals preserve every authorized entry", async
       Object.defineProperty(document, "hidden", { value, configurable: true });
       document.dispatchEvent(new Event("visibilitychange"));
     }, hidden);
-  await expect(image).toHaveAttribute("src", `/api/media/${id}/original`);
+  expect((await restored).status()).toBe(204);
+  await expect(image).toHaveAttribute("src", /^blob:/);
   expect(lists).toEqual(["?period=2020", `?period=2020&item=${id}`]);
   await page.keyboard.press("Escape");
   await page.locator("#period").click();

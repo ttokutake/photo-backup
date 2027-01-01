@@ -37,3 +37,20 @@ it.each([
 ] as const)("bounds %s", (header, start) => {
   expect(interval(header, 10)).toEqual({ start, end: 9 });
 });
+
+it("64 MiBを超える写真だけを直接表示にする", () => {
+  const entry: Entry = {
+    id: "id",
+    title: "title",
+    kind: "photo",
+    owner: "a",
+    date: "2026-01-01",
+    bytes: 64 * 1024 * 1024,
+    thumbnailBytes: 0,
+  };
+  expect(describeMedia(entry, "a").direct).toBeUndefined();
+  entry.bytes++;
+  expect(describeMedia(entry, "a").direct).toBe(true);
+  entry.kind = "video";
+  expect(describeMedia(entry, "a").direct).toBeUndefined();
+});

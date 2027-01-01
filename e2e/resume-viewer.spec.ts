@@ -35,15 +35,18 @@ test("別アプリから戻ると本人確認後にスワイプ先の写真だ�
   await visibility(page, false);
   await expect(page.locator("#loadingTiles")).toBeVisible();
   await expect(photo).toHaveCount(0);
+  const restored = page.waitForResponse("**/api/media/dawn/original");
   gate.resolve();
   await expect(photo).toHaveAttribute("alt", "夜明けの山");
   await expect
     .poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth))
     .toBeGreaterThan(0);
   const original = "/api/media/dawn/original";
-  await expect(photo).toHaveAttribute("src", original);
-  // WebKit では同じページ内の画像が再取得なしで描画される場合がある。
-  expect([["/api/media"], ["/api/media", original]]).toContainEqual(requests);
+  await expect(photo).toHaveAttribute("src", /^blob:/);
+  const hit = await restored;
+  expect(hit.status()).toBe(204);
+  expect(hit.headers()["x-mock-reads"]).toBe("0");
+  expect(requests).toEqual(["/api/media", original]);
   console.log("viewer resume requests", requests.length);
   await page.keyboard.press("Escape");
   await expect(page.locator("#preview")).toHaveCount(0);
@@ -82,7 +85,7 @@ for (const reason of [
     await page.setExtraHTTPHeaders(space);
     await page.goto("/");
     await page.locator("[data-id=forest]").tap();
-    await expect(page.locator("#viewer img")).toBeVisible();
+    await expect(page.locator("#viewer img")).toHaveAttribute("src", /^blob:/);
     expect(await visibility(page, true)).toBe(0);
     let originals = 0;
     page.on("request", (r) => {

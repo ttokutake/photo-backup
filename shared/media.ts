@@ -1,4 +1,5 @@
 export const shareBatchSize = 48;
+export const photoLimit = 64 * 1024 * 1024;
 export type Media = {
   id: string;
   title: string;
@@ -9,5 +10,6 @@ export type Media = {
   mine: boolean;
   deleting?: boolean;
   preview: boolean;
+  direct?: true;
   thumbnailVersion?: string;
 };
