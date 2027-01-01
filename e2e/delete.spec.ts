@@ -51,20 +51,23 @@ test("自分の項目だけを選択して削除し、同じ原本を再登録�
     (await request.get(`${path}/original`, { headers: partner })).status(),
   ).toBe(200);
   await page.getByRole("button", { name: "詳細" }).click();
-  page.once("dialog", async (d) => {
-    expect(d.message()).toContain("1件");
-    await d.dismiss();
-  });
   await page.locator("#preview footer .remove").click();
+  await expect(page.getByRole("alertdialog")).toContainText("1件");
+  await expect(
+    page.getByRole("alertdialog").getByText("キャンセル"),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("alertdialog")).toBeHidden();
   await expect(page.locator("#preview")).toBeVisible();
   await page.keyboard.press("Escape");
   await tile.press("Shift+Enter");
   await page.locator('section button[aria-label*="dune.mp4"]').tap();
-  page.once("dialog", async (d) => {
-    expect(d.message()).toContain("2件");
-    await d.accept();
-  });
   await page.locator("#selection .remove").click();
+  await expect(page.getByRole("alertdialog")).toContainText("2件");
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "削除する" })
+    .click();
   await expect(page.getByText("2 / 2件の削除を確認しました。")).toBeVisible();
   await expect(tile).toHaveCount(0);
   for (const viewer of [headers, partner]) {
@@ -109,8 +112,11 @@ test("権限不足では目録を残し、応答喪失後は未削除版だけ�
     writeFileSync(`.seed/${file}.fault`, mode);
   const remove = async () => {
     await tile.tap();
-    page.once("dialog", (d) => d.accept());
     await page.locator("#preview footer .remove").click();
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "削除する" })
+      .click();
   };
   fault(String(id), "forbid-versions");
   await remove();
@@ -165,8 +171,11 @@ test("権限不足では目録を残し、応答喪失後は未削除版だけ�
   expect((await request.post("/api/uploads", { headers, data })).status()).toBe(
     409,
   );
-  page.once("dialog", (d) => d.accept());
   await tile.tap();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "削除する" })
+    .click();
   await expect(tile).toHaveCount(0);
   expect(
     readFileSync(`.seed/${id}-thumb.jpg.trace`, "utf8").match(/DELETE/g),

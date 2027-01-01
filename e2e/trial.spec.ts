@@ -44,14 +44,24 @@ test("settings reset requires confirmation, clears only the catalog and allows a
     await open.click();
     await page.locator("#admin summary").click();
     await expect(reset).toBeInViewport();
-    page.once("dialog", (d) => d.dismiss());
     await reset.click();
+    await expect(
+      page.getByRole("alertdialog").getByText("キャンセル"),
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("alertdialog")).toBeHidden();
     expect(requests).toBe(i - 1);
     const reply = page.waitForResponse(
       (r) => new URL(r.url()).pathname === path,
     );
-    page.once("dialog", (d) => d.accept());
     await reset.click();
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "初期化する" })
+      .evaluate((button: HTMLButtonElement) => {
+        button.click();
+        button.click();
+      });
     const response = await reply;
     expect(response.status()).toBe(204);
     expect(response.headers()["x-mock-reads"]).toBe("0");
@@ -82,6 +92,9 @@ test("reset rejects cross-origin, stale accounts and other household members", a
   expect((await post({ origin: "https://other.invalid" })).status()).toBe(403);
   expect((await post({ "x-photo-member": "b" })).status()).toBe(403);
   expect((await post({ "x-scenario": "anonymous" })).status()).toBe(401);
+  expect((await post({ "x-photo-generation": "0".repeat(32) })).status()).toBe(
+    409,
+  );
   expect((await post({ "x-scenario": "reassigned" })).status()).toBe(409);
   expect(
     (await post({ "x-scenario": "b", "x-photo-member": "b" })).status(),
@@ -105,8 +118,11 @@ test("refusal and lost response stay visible in settings without retry", async (
   await page.locator("#admin summary").click();
   const dialog = page.locator("#settings");
   const reset = dialog.getByRole("button", { name: "試用データを初期化" });
-  page.on("dialog", (d) => d.accept());
   await reset.click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "初期化する" })
+    .click();
   await expect(dialog.getByText(/本人だけが登録/)).toBeInViewport();
   let attempts = 0;
   await page.route("**/api/trial-reset", (route) => {
@@ -114,6 +130,7 @@ test("refusal and lost response stay visible in settings without retry", async (
     return route.abort();
   });
   await reset.click();
+  await page.getByRole("alertdialog").getByText("初期化する").click();
   await expect(dialog.getByText(/再送せず/)).toBeInViewport();
   await expect(reset).toBeDisabled();
   const list = page.waitForResponse(

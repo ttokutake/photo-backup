@@ -34,15 +34,20 @@ test("選択した自分の未共有の写真と動画だけを1回で共有す�
   page.on("request", (r) => {
     if (r.url().includes("/api/")) calls.push(new URL(r.url()).pathname);
   });
-  page.once("dialog", (d) => d.dismiss());
   await share.tap();
+  await expect(
+    page.getByRole("alertdialog").getByText("キャンセル"),
+  ).toBeFocused();
+  await page.getByRole("alertdialog").getByText("キャンセル").click();
+  await expect(page.getByRole("alertdialog")).toBeHidden();
   expect(calls).toEqual([]);
-  page.once("dialog", async (d) => {
-    expect(d.message()).toContain("2件");
-    await d.accept();
-  });
   const sent = page.waitForRequest("**/api/shares");
   await share.tap();
+  await expect(page.getByRole("alertdialog")).toContainText("2件");
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "共有する" })
+    .click();
   expect((await sent).postDataJSON().sort()).toEqual(["dawn", "dune"]);
   await expect(page.getByText("2件を相手に共有しました。")).toBeVisible();
   await expect(page.locator("#selection")).toBeHidden();
@@ -76,8 +81,11 @@ test("共有の応答が失われても再送せず一覧で確認する", async
     expect((await route.fetch()).status()).toBe(204);
     await route.abort();
   });
-  page.once("dialog", (d) => d.accept());
   await page.locator("#selection").getByText("共有", { exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "共有する" })
+    .click();
   await expect(page.getByText(/残りは一覧で/)).toBeVisible();
   await expect(dawn).toHaveAttribute("aria-label", /共有中/);
   expect(calls).toBe(1);
@@ -164,8 +172,11 @@ test("48件ずつ送り、途中で拒否されたら後続も再送も行わな
     for (const node of nodes.slice(1)) (node as HTMLButtonElement).click();
   });
   await expect(page.locator("#selection output")).toHaveText("97件選択中");
-  page.once("dialog", (d) => d.accept());
   await page.locator("#selection").getByText("共有", { exact: true }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "共有する" })
+    .click();
   await expect(page.getByText(/48 \/ 97件の共有/)).toBeVisible();
   await expect(tiles).toHaveCount(3);
   expect(lists).toBe(2);
