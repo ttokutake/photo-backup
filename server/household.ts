@@ -128,8 +128,11 @@ export class Household extends DurableObject<Bindings> {
           !/^(?:unknown|[0-9]{4}(?:-(?:0[1-9]|1[0-2]))?)$/.test(period)
         )
           return empty(400);
-        const focus = url.searchParams.get("item");
-        if (focus !== null && !/^[a-z0-9-]{1,40}$/.test(focus))
+        const focus = url.searchParams.getAll("item");
+        if (
+          focus.length > 48 ||
+          focus.some((id) => !/^[a-z0-9-]{1,40}$/.test(id))
+        )
           return empty(400);
         const prefix = period === "unknown" ? "0" : period ? `1${period}` : "";
         const cursor = url.searchParams.get("before");
@@ -145,10 +148,10 @@ export class Household extends DurableObject<Bindings> {
         const rows = this.sql
           .exec<Row & { sortKey: string; deleting: number }>(
             `SELECT data,recipient,pending='deleting' AS deleting,${calendarKey} AS sortKey FROM media WHERE ready=1 AND (owner=? OR (recipient=? AND pending IS NULL))
-            ${focus === null ? "" : "AND id=?"} AND ${calendarKey}>=? AND (${calendarKey},id)<(?,?) ORDER BY ${calendarKey} DESC,id DESC LIMIT 49`,
+            ${focus.length ? "AND id IN (SELECT value FROM json_each(?))" : ""} AND ${calendarKey}>=? AND (${calendarKey},id)<(?,?) ORDER BY ${calendarKey} DESC,id DESC LIMIT 49`,
             owner,
             grant,
-            ...(focus === null ? [] : [focus]),
+            ...(focus.length ? [JSON.stringify(focus)] : []),
             prefix,
             key,
             id,

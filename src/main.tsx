@@ -1,4 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { type Media, shareBatchSize } from "../shared/media";
@@ -7,9 +13,17 @@ import { Icon } from "./Icon";
 import { clearPhotos, Photo, photoScope } from "./Photo";
 import "./style.css";
 
-type Preview = { group: Media[]; index: number; restored?: boolean };
+type Preview = {
+  group: Media[];
+  index: number;
+  restored?: boolean;
+  showDetails?: boolean;
+};
 type Bookmark = {
-  id: string;
+  viewer?: { id: string; details: boolean };
+  selected?: Set<string>;
+  scroll: number;
+  draft?: string;
   member: string;
   catalogId: string;
   generation: string;
@@ -49,6 +63,7 @@ function Viewer({
   group,
   index,
   restored,
+  showDetails,
   remember,
   catalog,
   generation,
@@ -59,7 +74,7 @@ function Viewer({
 }: Preview & {
   catalog?: string;
   generation: string;
-  remember: (id: string) => void;
+  remember: (id: string, details: boolean) => void;
   member: string;
   remove: (items: Media[]) => void;
   update: (item: Media) => void;
@@ -68,7 +83,7 @@ function Viewer({
   const dialog = useRef<HTMLDialogElement>(null);
   const [position, move] = useState(index);
   const item = group[position];
-  const [details, info] = useState(false);
+  const [details, info] = useState(!!showDetails);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [sharing, setSharing] = useState<{ id: string; failed: boolean }>();
   const [failed, setFailed] = useState("");
@@ -80,11 +95,11 @@ function Viewer({
     // 一覧側で表示を消す前に、スワイプ後の現在位置だけを記憶する。
     const hide = () => {
       if (document.hidden && dialog.current?.open && failed !== item.id)
-        remember(item.id);
+        remember(item.id, details);
     };
     document.addEventListener("visibilitychange", hide, true);
     return () => document.removeEventListener("visibilitychange", hide, true);
-  }, [remember, item.id, failed]);
+  }, [remember, item.id, failed, details]);
   const path = `/api/media/${item.id}/`;
   async function share() {
     setSharing({ id: item.id, failed: false });
@@ -293,20 +308,26 @@ type Page = {
   local: boolean;
   items: Media[];
   cursor: string;
+  extra?: Set<string>;
 };
 const filters = ["すべて", "写真", "動画", "共有中"];
 function Period({
+  initialDraft,
   loading,
   value,
   change,
 }: {
+  initialDraft?: string;
   loading: boolean;
   value: string;
   change: (period: string) => void;
 }) {
   const sheet = useRef<HTMLDialogElement>(null);
   const [year, month] = value.split("-");
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(initialDraft ?? "");
+  useLayoutEffect(() => {
+    if (initialDraft !== undefined) sheet.current?.showModal();
+  }, [initialDraft]);
   const n = Number(draft);
   const valid = n >= 1 && n <= 9999;
   const key = draft.padStart(4, "0");
@@ -430,6 +451,34 @@ function App() {
   const [chosen, choose] = useState<Set<string>>();
   const [preview, show] = useState<Preview>();
   const bookmark = useRef<Bookmark | null>(null);
+  const viewer = useRef<Bookmark["viewer"]>(undefined);
+  const restore = useRef<Bookmark | null>(null);
+  useLayoutEffect(() => {
+    if (page && restore.current) {
+      window.scrollTo(0, restore.current.scroll);
+      restore.current = null;
+    }
+  }, [page]);
+  const rememberPage = useEffectEvent(() => {
+    if (!page?.catalogId || !page.generation) {
+      viewer.current = undefined;
+      return;
+    }
+    bookmark.current = {
+      member: page.member,
+      catalogId: page.catalogId,
+      generation: page.generation,
+      filter,
+      scroll: window.scrollY,
+      selected:
+        chosen &&
+        new Set(page.items.filter((m) => chosen.has(m.id)).map((m) => m.id)),
+      viewer: viewer.current,
+      draft: document.querySelector<HTMLInputElement>("#calendar[open] input")
+        ?.value,
+    };
+    viewer.current = undefined;
+  });
   const backup = useRef<Backup>(null);
   const pending = useRef<AbortController | null>(null);
   const press = useRef({ timer: 0, x: 0, y: 0, ignore: false });
@@ -450,7 +499,10 @@ function App() {
   }, []);
   const clear = useCallback((preserve = false) => {
     if (!preserve) {
+      if (bookmark.current) requestedPeriod.current = "";
       bookmark.current = null;
+      viewer.current = undefined;
+      restore.current = null;
       clearPhotos();
     }
     pending.current?.abort();
@@ -461,6 +513,7 @@ function App() {
     setSaved(false);
     setPage(undefined);
     choose(undefined);
+    setFilter(0);
     show(undefined);
     setError(false);
     setLoading(true);
@@ -527,47 +580,88 @@ function App() {
           show(undefined);
         }
         const target = preserve ? bookmark.current : null;
+        let items = data;
+        let extra: Set<string> | undefined;
+        if (previous && !previous.extra) items = [...previous.items, ...data];
+        else if (previous) {
+          // 復帰時に先に照合した項目を通常ページに戻し、二重表示を防ぐ。
+          const ids = new Set(data.map((m) => m.id));
+          const tail = previous.items.filter(
+            (m) => previous.extra?.has(m.id) && !ids.has(m.id),
+          );
+          items = [
+            ...previous.items.filter((m) => !previous.extra?.has(m.id)),
+            ...data,
+            ...tail,
+          ];
+          if (tail.length) extra = new Set(tail.map((m) => m.id));
+        }
         if (
           target &&
           target.member === member &&
           target.catalogId === catalogId &&
           target.generation === generation
         ) {
-          let group = data.filter(
-            (m) => !m.deleting && matchesFilter(m, target.filter),
-          );
-          let index = group.findIndex((m) => m.id === target.id);
-          // 先頭ページにない場合も、途中の全ページを読み直さない。
-          if (
-            index < 0 &&
-            result.headers.has("X-Next") &&
-            !data.some((m) => m.id === target.id)
-          ) {
-            url.searchParams.set("item", target.id);
-            const single = await fetch(url.pathname + url.search, {
+          // 全ページをたどらず、先頭にない選択・閲覧対象だけを48件ずつ照合する。
+          const wanted = target.viewer
+            ? [target.viewer.id]
+            : [...(target.selected ?? [])];
+          const first = new Set(data.map((m) => m.id));
+          const missing = result.headers.has("X-Next")
+            ? wanted.filter((id) => !first.has(id))
+            : [];
+          const found = new Map<string, Media>();
+          for (let i = 0; i < missing.length; i += 48) {
+            const batch = missing.slice(i, i + 48);
+            url.searchParams.delete("item");
+            for (const id of batch) url.searchParams.append("item", id);
+            const response = await fetch(url.pathname + url.search, {
               signal,
               redirect: "error",
             });
             if (
-              single.status !== 200 ||
-              single.headers.get("X-Photo-Member") !== member ||
-              single.headers.get("X-Photo-Catalog-Id") !== catalogId ||
-              single.headers.get("X-Photo-Generation") !== generation
+              response.status !== 200 ||
+              response.headers.get("X-Photo-Member") !== member ||
+              response.headers.get("X-Photo-Catalog-Id") !== catalogId ||
+              response.headers.get("X-Photo-Generation") !== generation
             )
               throw Error();
-            const rows: Media[] = await single.json();
+            const rows: Media[] = await response.json();
             if (signal.aborted) return;
-            if (
-              rows.length === 1 &&
-              rows[0].id === target.id &&
-              !rows[0].deleting &&
-              matchesFilter(rows[0], target.filter)
-            ) {
-              group = rows;
-              index = 0;
+            for (const row of rows) {
+              if (!batch.includes(row.id) || found.has(row.id)) throw Error();
+              if (!row.deleting && matchesFilter(row, target.filter))
+                found.set(row.id, row);
             }
           }
-          if (index >= 0) show({ group, index, restored: true });
+          if (found.size) {
+            extra = new Set(found.keys());
+            items = [...data, ...found.values()];
+          }
+          const group = items.filter(
+            (m) => !m.deleting && matchesFilter(m, target.filter),
+          );
+          if (target.viewer) {
+            const index = group.findIndex((m) => m.id === target.viewer?.id);
+            if (index >= 0)
+              show({
+                group,
+                index,
+                restored: true,
+                showDetails: target.viewer.details,
+              });
+          }
+          if (target.selected) {
+            const ids = group
+              .filter((m) => target.selected?.has(m.id))
+              .map((m) => m.id);
+            if (ids.length) choose(new Set(ids));
+          }
+          setFilter(target.filter);
+          restore.current = target;
+        } else if (target && period) {
+          // 別の利用者に以前の絞り込みを引き継がない。
+          throw Error();
         }
         bookmark.current = null;
         photoScope(member, catalogId, generation);
@@ -578,7 +672,8 @@ function App() {
           member,
           local: storage === "local",
           cursor: result.headers.get("X-Next") ?? "",
-          items: previous ? [...previous.items, ...data] : data,
+          items,
+          extra,
         });
         setLoading(false);
       } catch {
@@ -594,6 +689,7 @@ function App() {
     let waiting = false;
     const visibility = () =>
       flushSync(() => {
+        if (document.hidden) rememberPage();
         waiting = !document.hidden && !navigator.onLine;
         if (waiting) clear(true);
         else void load({ preserve: true });
@@ -848,7 +944,12 @@ function App() {
         ))}
       </nav>
       {page && !chosen && (
-        <Period loading={loading} value={period} change={changePeriod} />
+        <Period
+          initialDraft={restore.current?.draft}
+          loading={loading}
+          value={period}
+          change={changePeriod}
+        />
       )}
       {page && !period && !items.length && (
         <div className="empty">
@@ -992,15 +1093,8 @@ function App() {
           {...preview}
           catalog={page.catalogId}
           generation={page.generation}
-          remember={(id) => {
-            if (page.catalogId && page.generation)
-              bookmark.current = {
-                id,
-                member: page.member,
-                catalogId: page.catalogId,
-                generation: page.generation,
-                filter,
-              };
+          remember={(id, details) => {
+            viewer.current = { id, details };
           }}
           remove={remove}
           member={page.member}

@@ -152,6 +152,7 @@ export class Backup extends Component<Props, State> {
     this.setState({ question: undefined });
     decision.resolve(accepted && !document.hidden);
   }
+  private reopen?: "settings" | "addition";
   private addition = createRef<HTMLDialogElement>();
   private settings = createRef<HTMLDialogElement>();
   private dock = createRef<HTMLButtonElement>();
@@ -220,14 +221,18 @@ export class Backup extends Component<Props, State> {
     )
       return;
     const same = this.session === sessionKey(this.props);
+    const reopen = this.reopen;
+    this.reopen = undefined;
     if (!same) this.clear();
+    else if (reopen === "settings" && !this.run) this.openSettings();
     else if (
-      !this.state.progress &&
-      !this.dismissed &&
-      (this.state.candidates.length ||
-        this.state.scanning ||
-        this.state.skipped ||
-        this.state.emptyFolder)
+      reopen === "addition" ||
+      (!this.state.progress &&
+        !this.dismissed &&
+        (this.state.candidates.length ||
+          this.state.scanning ||
+          this.state.skipped ||
+          this.state.emptyFolder))
     )
       this.addition.current?.showModal();
     this.owner = member;
@@ -245,6 +250,21 @@ export class Backup extends Component<Props, State> {
     });
   }
   clear(preserve = false) {
+    if (!preserve) this.reopen = undefined;
+    else if (
+      document.hidden &&
+      this.props.member &&
+      this.props.catalogId &&
+      this.props.generation
+    ) {
+      if (
+        this.settings.current?.open &&
+        !this.state.resetting &&
+        !this.state.checkOnClose
+      )
+        this.reopen = "settings";
+      else if (this.addition.current?.open) this.reopen = "addition";
+    }
     this.answer();
     this.addition.current?.close();
     this.settings.current?.close();
@@ -923,6 +943,7 @@ export class Backup extends Component<Props, State> {
         <dialog
           id="settings"
           onClose={() => {
+            if (this.settings.current?.open) return;
             if (this.state.checkOnClose && active) {
               this.setState({ resetNotice: "" });
               refresh();
