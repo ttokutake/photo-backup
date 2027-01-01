@@ -55,7 +55,7 @@ test("自分の項目だけを選択して削除し、同じ原本を再登録�
     expect(d.message()).toContain("1件");
     await d.dismiss();
   });
-  await page.locator("#metadata .remove").click();
+  await page.locator("#preview footer .remove").click();
   await expect(page.locator("#preview")).toBeVisible();
   await page.keyboard.press("Escape");
   await tile.press("Shift+Enter");
@@ -109,9 +109,8 @@ test("権限不足では目録を残し、応答喪失後は未削除版だけ�
     writeFileSync(`.seed/${file}.fault`, mode);
   const remove = async () => {
     await tile.tap();
-    await page.getByRole("button", { name: "詳細" }).click();
     page.once("dialog", (d) => d.accept());
-    await page.locator("#metadata .remove").click();
+    await page.locator("#preview footer .remove").click();
   };
   fault(String(id), "forbid-versions");
   await remove();

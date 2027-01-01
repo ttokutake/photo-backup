@@ -14,6 +14,24 @@ function releaseOnDetach(video: HTMLVideoElement | null) {
       video.load();
     };
 }
+function detailDate(value: string) {
+  // 時差のない撮影日時や日付だけの保存日は端末の時刻として解釈しない。
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return value.replace("T", " ");
+  const parts = new Intl.DateTimeFormat("ja-JP", {
+    timeZone: "Asia/Tokyo",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hourCycle: "h23",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(new Date(value));
+  const { year, month, day, hour, minute, second } = Object.fromEntries(
+    parts.map(({ type, value }) => [type, value]),
+  );
+  return `${year.padStart(4, "0")}-${month}-${day} ${hour}:${minute}:${second}`;
+}
 function Viewer({
   group,
   index,
@@ -155,27 +173,11 @@ function Viewer({
             <h2 id="title">{item.title}</h2>
             <p>
               {item.captured
-                ? `撮影 ${item.captured.replace("T", " ").replace(/Z$/, " UTC")}`
+                ? `撮影 ${detailDate(item.captured)}`
                 : "撮影日不明"}
               <br />
-              保存日 {item.date}（UTC） ・{" "}
-              {item.kind === "video" ? "動画" : "写真"} ・{" "}
-              {item.mine
-                ? item.shared
-                  ? "共有中"
-                  : "自分のみ"
-                : "相手から共有"}
+              保存日 {detailDate(item.date)}
             </p>
-            {item.mine && (
-              <button
-                type="button"
-                className="remove"
-                disabled={!!sharing && !sharing.failed}
-                onClick={() => remove([item])}
-              >
-                削除
-              </button>
-            )}
           </div>
         )}
         {sharing?.id === item.id && sharing.failed && (
@@ -210,6 +212,17 @@ function Viewer({
             <Icon name="save" />
             ダウンロード
           </a>
+          {item.mine && (
+            <button
+              type="button"
+              className="remove"
+              disabled={!!sharing && !sharing.failed}
+              onClick={() => remove([item])}
+            >
+              <Icon name="trash" />
+              削除
+            </button>
+          )}
           <button
             type="button"
             id="next"

@@ -481,6 +481,7 @@
     margin: auto;
   }
   footer a,
+  footer .remove,
   #share {
     flex-direction: column;
     font-size: 13px;
@@ -619,7 +620,17 @@
   }
 }
 @layer gallery {
-  #metadata button.remove,
+  #preview footer .remove {
+    color: #ff9eac;
+  }
+  @media (max-width: 360px) {
+    #preview footer {
+      gap: 4px;
+    }
+    #preview footer :is(a, button) {
+      padding-inline: 2px;
+    }
+  }
   #selection button.remove {
     color: #9c1f35;
     background: #ffe4ea;
