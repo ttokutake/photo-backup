@@ -152,6 +152,17 @@ test("権限不足では目録を残し、応答喪失後は未削除版だけ�
     404,
   );
   expect((await request.put(`${path}/share`, { headers })).status()).toBe(404);
+  const generation = (await request.get("/api/media", { headers })).headers()[
+    "x-photo-generation"
+  ];
+  expect(
+    (
+      await request.put("/api/shares", {
+        headers: { ...headers, "X-Photo-Generation": generation },
+        data: [id],
+      })
+    ).status(),
+  ).toBe(404);
   expect((await request.post("/api/uploads", { headers, data })).status()).toBe(
     409,
   );
