@@ -786,8 +786,8 @@ function App() {
         title: revoke ? "パートナーとの共有を解除" : "パートナーに共有",
         action: revoke ? "共有を解除する" : "共有する",
         message: revoke
-          ? `自分の写真・動画 ${shareTargets.length}件の共有を解除しますか？`
-          : `自分の未共有の写真・動画 ${shareTargets.length}件を相手に共有しますか？`,
+          ? `自分の写真・動画${shareTargets.length}件の共有を解除しますか？`
+          : `自分の未共有分${shareTargets.length}件を共有しますか？`,
       })) ||
       pending.current !== request ||
       operation.current?.open
@@ -857,7 +857,7 @@ function App() {
     if (loading || !backup.current?.canRemove()) {
       void backup.current?.ask({
         title: "今は削除できません",
-        message: "読み込みやバックアップを終了してから削除してください。",
+        message: "読み込みやバックアップの完了後に削除できます。",
       });
       return;
     }
@@ -867,7 +867,7 @@ function App() {
         title: "完全に削除しますか？",
         action: "削除する",
         danger: true,
-        message: `Photo Backup から自分の写真・動画 ${targets.length}件を完全に削除しますか？共有も解除され、元に戻せません。端末や Google フォトの原本は残ります。`,
+        message: `写真・動画${targets.length}件を Photo Backup から削除し、共有も解除します。元に戻せません。端末や Google フォトの原本は残ります。`,
       })) ||
       pending.current !== request ||
       operation.current?.open ||
@@ -1008,16 +1008,14 @@ function App() {
       )}
       <p role="status">
         {error
-          ? "一覧を取得できません。ログイン状態と接続を確認してください。"
+          ? "一覧を読み込めません。ログインと接続を確認してください。"
           : !page
             ? navigator.onLine
               ? "読み込み中…"
-              : "接続が戻るまで待っています…"
-            : shown.length
-              ? ""
-              : items.length || period
-                ? "この条件に合う項目はありません"
-                : "右上の「追加」から写真や動画をバックアップしましょう。"}
+              : "接続待ち…"
+            : !shown.length && (items.length || period)
+              ? "この条件に合う項目はありません"
+              : ""}
       </p>
       <button type="button" id="retry" hidden={!error} onClick={refresh}>
         再読み込み
