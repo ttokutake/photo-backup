@@ -3,6 +3,7 @@ import { secret } from "./deviceKey";
 // 一つの端末で最後に開始した処理だけ。目録 ID・本人登録を平文で保存しない。
 const key = "photo-backup:resume:1";
 const limit = 16384;
+const day = 86_400_000;
 export type Checkpoint = {
   processed: number;
   total: number;
@@ -24,11 +25,16 @@ export async function restore(session: string) {
       await secret(session),
       bytes.slice(12),
     );
-    const { record, until } = JSON.parse(new TextDecoder().decode(text));
+    const { record, updatedAt, until } = JSON.parse(
+      new TextDecoder().decode(text),
+    );
+    // 旧記録は更新から7日後の期限だけを持つ。読み出しでは期限を延ばさない。
+    const saved = updatedAt ?? until - 7 * day;
     // 旧形式からも件数だけを読む。受領済み区間の判定はサーバーに任せる。
     const { processed, total } = record;
     if (
-      until > Date.now() &&
+      Number.isSafeInteger(saved) &&
+      saved + day > Date.now() &&
       Number.isSafeInteger(processed) &&
       Number.isSafeInteger(total) &&
       processed >= 0 &&
@@ -50,7 +56,7 @@ export function writer(session: string, signal: AbortSignal) {
       if (!k || signal.aborted) return;
       const iv = crypto.getRandomValues(new Uint8Array(12));
       const payload = new TextEncoder().encode(
-        JSON.stringify({ record, until: Date.now() + 7 * 86400000 }),
+        JSON.stringify({ record, updatedAt: Date.now() }),
       );
       const encrypted = await crypto.subtle.encrypt(
         { name: "AES-GCM", iv },

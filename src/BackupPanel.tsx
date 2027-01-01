@@ -279,13 +279,8 @@ export class Backup extends Component<Props, State> {
       this.addition.current?.showModal();
     this.owner = member;
     this.session = sessionKey(this.props);
-    if (!same && this.props.catalogId && this.props.generation) {
-      const session = this.session;
-      void restore(session).then((checkpoint) => {
-        if (this.session === session && !this.run && !this.state.started)
-          this.setState({ checkpoint });
-      });
-    }
+    if (!same || (this.state.checkpoint && !this.run && !this.state.started))
+      this.restoreCheckpoint();
     const pref =
       same && this.state.temporary
         ? { wifi: this.state.wifi, temporary: true }
@@ -306,6 +301,14 @@ export class Backup extends Component<Props, State> {
           )
             void this.add(picker.source);
         });
+    });
+  }
+  private restoreCheckpoint() {
+    if (!this.props.catalogId || !this.props.generation) return;
+    const session = this.session;
+    void restore(session).then((checkpoint) => {
+      if (this.session === session && !this.run && !this.state.started)
+        this.setState({ checkpoint });
     });
   }
   clear(preserve = false) {
@@ -774,6 +777,7 @@ export class Backup extends Component<Props, State> {
             disabled={busy || resume}
             onClick={() => {
               if (complete) this.clear();
+              else if (checkpoint) this.restoreCheckpoint();
               this.dismissed = false;
               this.addition.current?.showModal();
             }}
@@ -823,16 +827,6 @@ export class Backup extends Component<Props, State> {
                   前回 ・ {checkpoint.processed} / {checkpoint.total}
                   件処理済み
                 </strong>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    forget();
-                    this.setState({ checkpoint: undefined, scanning: "" });
-                  }}
-                >
-                  記録を消す
-                </button>
               </section>
             )}
             <p id="scanning" hidden={!scanning} aria-live="polite">
@@ -1103,10 +1097,13 @@ export class Backup extends Component<Props, State> {
               disabled={busy}
               onChange={(e) => this.setWifi(e.target.checked)}
             />
-            Wi-Fi 接続時のみ送信
+            Wi-Fi接続時のみアップロード
           </label>
-          <p>このブラウザで自分にのみ適用。</p>
-          <p id="networkStatus" aria-live="polite">
+          <p
+            id="networkStatus"
+            aria-live="polite"
+            hidden={!blocked && !temporary}
+          >
             {warning}
           </p>
           {this.state.settingsOpen && (

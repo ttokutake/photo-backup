@@ -31,7 +31,10 @@ async function enableWifi(page: Page) {
   const pending = await page.locator("#addition").isVisible();
   if (pending) await page.locator("#dismiss").click();
   await page.locator("#openSettings").click();
-  await page.getByRole("checkbox", { name: "Wi-Fi 接続時のみ送信" }).check();
+  await expect(page.locator("#networkStatus")).toBeHidden();
+  await page
+    .getByRole("checkbox", { name: "Wi-Fi接続時のみアップロード" })
+    .check();
   await page.locator("#settings form button").click();
   if (pending) await page.locator("#pick").click();
   await expect(page.locator("#wifi")).toBeHidden();

@@ -785,7 +785,3 @@ main:has(#transfer) #library > .toast {
   padding: 12px;
   margin-bottom: 12px;
 }
-#resumeRecord button {
-  color: var(--rose);
-  min-height: 44px;
-}

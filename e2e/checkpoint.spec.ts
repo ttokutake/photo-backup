@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { block } from "../shared/backup";
 
+const day = 86_400_000;
 const key = "photo-backup:resume:1";
 async function select(page: Page) {
   await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
@@ -15,8 +16,10 @@ async function select(page: Page) {
   await expect(page.locator("#pick")).toBeEnabled();
   await page.locator("#files").setInputFiles("tests/fixtures/night.jpg");
 }
-for (const change of ["本人", "目録", "世代", "期限", "クリア", "ログアウト"]) {
+for (const change of ["本人", "目録", "世代", "期限", "ログアウト"]) {
   test(`再読み込み後の復元記録を破棄：${change}`, async ({ page }) => {
+    const now = Date.now();
+    if (change === "期限") await page.clock.setFixedTime(now);
     await select(page);
     await page.route("**/api/uploads/*/0", (route) =>
       route.fulfill({ status: 422 }),
@@ -28,8 +31,7 @@ for (const change of ["本人", "目録", "世代", "期限", "クリア", "ロ�
     expect(value).toBeTruthy();
     expect(value?.length).toBeLessThan(1024);
     expect(value).not.toContain("night.jpg");
-    if (change === "期限")
-      await page.clock.setFixedTime(Date.now() + 8 * 86400000);
+    if (change === "期限") await page.clock.setFixedTime(now + day - 1);
     await page.route("**/api/media", async (route) => {
       if (change === "ログアウト") return route.fulfill({ status: 401 });
       const response = await route.fetch();
@@ -40,9 +42,22 @@ for (const change of ["本人", "目録", "世代", "期限", "クリア", "ロ�
       await route.fulfill({ response, headers });
     });
     await page.reload();
-    if (change === "クリア") {
+    if (change === "期限") {
       await page.locator("#pick").click();
-      await page.getByRole("button", { name: "記録を消す" }).click();
+      await expect(page.locator("#resumeRecord")).toContainText("0 / 1");
+      await expect(
+        page.getByRole("button", { name: "記録を消す" }),
+      ).toHaveCount(0);
+      expect(await record()).toBe(value);
+      await page.locator("#dismiss").click();
+      const calls: string[] = [];
+      page.on("request", (r) => {
+        if (r.url().includes("/api/")) calls.push(r.method());
+      });
+      await page.clock.setFixedTime(now + day);
+      await page.locator("#pick").click();
+      await expect.poll(record).toBeNull();
+      expect(calls).toEqual([]);
     }
     await expect.poll(record).toBeNull();
     await expect(page.locator("#resumeRecord")).toHaveCount(0);
@@ -107,6 +122,8 @@ test("手動停止は画面復帰で解除せず、再開時は完了済みの�
 test("旧記録は件数だけ引き継ぎ、既存の名前や区間数で選択を制限しない", async ({
   page,
 }) => {
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
   const list = page.waitForResponse("**/api/media");
   await page.goto("/");
   const headers = (await list).headers();
@@ -130,7 +147,7 @@ test("旧記録は件数だけ引き継ぎ、既存の名前や区間数で選�
     digest: "0".repeat(64),
     upcoming: ["secret.jpg"],
   };
-  const text = JSON.stringify({ record, until: Date.now() + 60000 });
+  const text = JSON.stringify({ record, until: now + 7 * day });
   const value = Buffer.concat([
     iv,
     cipher.update(text),
@@ -149,4 +166,9 @@ test("旧記録は件数だけ引き継ぎ、既存の名前や区間数で選�
   await page.locator("#pickFiles").click();
   await (await pick).setFiles("tests/fixtures/night.jpg");
   await expect(page.locator("#begin")).toBeEnabled();
+  await page.clock.setFixedTime(now + day);
+  await page.reload();
+  await expect
+    .poll(() => page.evaluate((key) => localStorage.getItem(key), key))
+    .toBeNull();
 });
