@@ -11,7 +11,7 @@ import { contentId, fits, matchesHeader, valid } from "./backup";
 import { bind, calendarKey, initialize } from "./db/schema";
 import { describeMedia, type Entry } from "./library";
 
-import { checkParts, present, type StorageEnv, s3 } from "./s3";
+import { checkParts, present, type StorageEnv, s3, versions } from "./s3";
 
 type Bindings = StorageEnv & { SEED?: string };
 type Upload = {
@@ -84,7 +84,7 @@ export class Household extends DurableObject<Bindings> {
          SELECT 'RESET PHOTO BACKUP' FROM identities
          WHERE slot=? AND subject=?
            AND NOT EXISTS (SELECT 1 FROM identities WHERE slot<>?)
-           AND NOT EXISTS (SELECT 1 FROM media WHERE owner<>?)
+           AND NOT EXISTS (SELECT 1 FROM media WHERE owner<>? OR pending='deleting')
          RETURNING 1`,
         owner,
         subject,
@@ -133,8 +133,8 @@ export class Household extends DurableObject<Bindings> {
         )
           return empty(400);
         const rows = this.sql
-          .exec<Row & { sortKey: string }>(
-            `SELECT data,recipient,${calendarKey} AS sortKey FROM media WHERE ready=1 AND (owner=? OR recipient=?)
+          .exec<Row & { sortKey: string; deleting: number }>(
+            `SELECT data,recipient,pending='deleting' AS deleting,${calendarKey} AS sortKey FROM media WHERE ready=1 AND (owner=? OR (recipient=? AND pending IS NULL))
             AND ${calendarKey}>=? AND (${calendarKey},id)<(?,?) ORDER BY ${calendarKey} DESC,id DESC LIMIT 49`,
             owner,
             grant,
@@ -147,7 +147,16 @@ export class Household extends DurableObject<Bindings> {
           const entry = item(row);
           if (!epoch || !entry.recipient?.startsWith(`${epoch}:`))
             delete entry.recipient;
-          return describeMedia(entry, owner);
+          const media = describeMedia(entry, owner);
+          if (row.deleting)
+            return {
+              ...media,
+              deleting: true,
+              shared: false,
+              preview: false,
+              thumbnailVersion: undefined,
+            };
+          return media;
         });
         const headers = new Headers();
         const last = page.at(-1);
@@ -158,7 +167,7 @@ export class Household extends DurableObject<Bindings> {
       const id = path.split("/")[3];
       const row = this.sql
         .exec<Row>(
-          "SELECT data,recipient FROM media WHERE ready=1 AND id=? AND (owner=? OR recipient=?)",
+          "SELECT data,recipient FROM media WHERE ready=1 AND pending IS NULL AND id=? AND (owner=? OR recipient=?)",
           id,
           owner,
           grant,
@@ -190,7 +199,11 @@ export class Household extends DurableObject<Bindings> {
           digest,
         )
         .toArray()[0];
-      if (known) return receipt(known);
+      if (known)
+        return known.pending === "deleting" ||
+          (known.ready && this.busy.has(known.id))
+          ? empty(409)
+          : receipt(known);
       const { used } = this.sql
         .exec<{ used: number }>("SELECT used FROM usage WHERE id=1")
         .one();
@@ -219,12 +232,33 @@ export class Household extends DurableObject<Bindings> {
       );
       return Response.json({ id, next: 0, complete: false } satisfies Receipt);
     }
+    const target = /^\/api\/media\/([a-f0-9-]{36})$/.exec(path);
+    if (target && req.method === "DELETE") {
+      const id = target[1];
+      const row = this.sql
+        .exec<Row>(
+          "SELECT * FROM media WHERE id=? AND owner=? AND ready=1",
+          id,
+          owner,
+        )
+        .toArray()[0];
+      if (!row) return empty(404);
+      if (this.busy.has(id) || this.busy.size >= 2) return empty(409);
+      this.busy.add(id);
+      try {
+        return await this.remove(row);
+      } catch {
+        return empty(502);
+      } finally {
+        this.busy.delete(id);
+      }
+    }
     const share = /^\/api\/media\/([a-z0-9-]+)\/share$/.exec(path);
     if (share && (req.method === "PUT" || req.method === "DELETE")) {
       if (req.method === "PUT" && !epoch) return empty(409);
       const result = this.sql
         .exec(
-          "UPDATE media SET recipient=? WHERE id=? AND owner=? AND ready=1 RETURNING id",
+          "UPDATE media SET recipient=? WHERE id=? AND owner=? AND ready=1 AND pending IS NULL RETURNING id",
           req.method === "DELETE"
             ? null
             : `${epoch}:${owner === "a" ? "b" : "a"}`,
@@ -244,6 +278,7 @@ export class Household extends DurableObject<Bindings> {
       .exec<Row>("SELECT * FROM media WHERE id=? AND owner=?", id, owner)
       .toArray()[0];
     if (!row) return empty(404);
+    if (row.pending === "deleting") return empty(409);
     if (row.ready) return action === "finish" ? receipt(row) : empty(409);
     if (this.busy.has(id)) return empty(409);
     if (this.busy.size >= 2) return empty(429);
@@ -253,6 +288,64 @@ export class Household extends DurableObject<Bindings> {
     } finally {
       this.busy.delete(id);
     }
+  }
+  private async remove(row: Row) {
+    const entry = item(row);
+    if (!entry.type || entry.id !== row.id || !entry.identity)
+      return empty(409);
+    const file = `${row.id}.${formats[entry.type]}`;
+    let batch = await versions(this.env, file);
+    if (!batch) return empty(424);
+    const first = row.pending === null;
+    if (first) {
+      if (!batch.length) return empty(409);
+      // 外部への削除要求より先に、配信・共有・同一内容の再登録を止める。
+      if (
+        !this.sql.exec(
+          "UPDATE media SET pending='deleting' WHERE id=? AND ready=1 AND pending IS NULL",
+          row.id,
+        ).rowsWritten
+      )
+        return empty(409);
+    }
+    let removed = 0;
+    // 削除後は先頭から再照合。1 回の要求に上限を設け、残りは本人が再試行する。
+    while (batch.length) {
+      for (const part of batch) {
+        if (removed >= 24) return empty(503);
+        const result = await s3(this.env, part.file, {
+          method: "DELETE",
+          versionId: part.versionId,
+        });
+        if (result.status === 403) {
+          if (first && !removed)
+            this.sql.exec(
+              "UPDATE media SET pending=NULL WHERE id=? AND pending='deleting'",
+              row.id,
+            );
+          return empty(424);
+        }
+        if (result.status !== 204) return empty(502);
+        removed++;
+      }
+      batch = await versions(this.env, file);
+      if (!batch) return empty(424);
+    }
+    // 全版が消えた後だけ、既存の settle トリガーで容量を戻し重複判定を解放する。
+    this.ctx.storage.transactionSync(() => {
+      if (
+        !this.sql.exec(
+          "UPDATE media SET reserved=0 WHERE id=? AND pending='deleting'",
+          row.id,
+        ).rowsWritten
+      )
+        throw Error("missing deletion");
+      this.sql.exec(
+        "DELETE FROM media WHERE id=? AND pending='deleting'",
+        row.id,
+      );
+    });
+    return empty(204);
   }
   private async write(req: Request, row: Row, action: string) {
     const data = item(row);

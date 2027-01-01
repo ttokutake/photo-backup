@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { block, maxFile } from "../shared/backup";
-import { checkParts, type StorageEnv, s3 } from "./s3";
+import { checkParts, type StorageEnv, s3, versions } from "./s3";
 
 it("refuses object deletion, invalid storage destinations and unsafe names before sending", async () => {
   let calls = 0;
@@ -118,4 +118,51 @@ it("allows only the unconfirmed tail to be absent and rejects oversized manifest
   const oversized = mockList(1790);
   await expect(oversized.run()).rejects.toThrow("invalid manifest");
   expect(oversized.requests).toHaveLength(0);
+});
+
+it("原本・旧版・削除マーカー・縮小画像の版を限定し、別のキーや不完全な空結果を拒否する", async () => {
+  const id = randomUUID();
+  const file = `${id}.jpg`;
+  const prefix = `photo-backup/v1/${id}`;
+  const row = (name: string, version: string) =>
+    `<Version><Key>${prefix}${name}</Key><VersionId>${version}</VersionId><Size>100</Size></Version>`;
+  const xml = (rows: string, truncated = false) =>
+    `<ListVersionsResult><Name>local-fixtures</Name><Prefix>${prefix}</Prefix><IsTruncated>${truncated}</IsTruncated>${rows}</ListVersionsResult>`;
+  let reply = xml(
+    row(".jpg", "v1") +
+      row(".jpg", "v2") +
+      row("-thumb.jpg", "v3") +
+      `<DeleteMarker><Key>${prefix}.jpg</Key><VersionId>v4</VersionId></DeleteMarker>`,
+    true,
+  );
+  const env: StorageEnv = {
+    B2_BUCKET: "local-fixtures",
+    B2_REGION: "us-west-004",
+    B2_KEY_ID: randomUUID(),
+    B2_APPLICATION_KEY: randomUUID(),
+    OBJECTS: {
+      async fetch(input) {
+        const req = input as Request;
+        expect(req.method).toBe("GET");
+        expect(new URL(req.url).searchParams.get("prefix")).toBe(prefix);
+        return new Response(reply);
+      },
+    },
+  };
+  expect(await versions(env, file)).toEqual([
+    { file, versionId: "v1" },
+    { file, versionId: "v2" },
+    { file: `${id}-thumb.jpg`, versionId: "v3" },
+    { file, versionId: "v4" },
+  ]);
+  for (reply of [
+    xml("", true),
+    xml(row(".png", "v1")),
+    xml(row(".jpg", "null")),
+    xml(row(".jpg", "")),
+    xml("<Version>"),
+    xml("").replace(prefix, "other"),
+    "<Error/>",
+  ])
+    await expect(versions(env, file)).rejects.toThrow();
 });

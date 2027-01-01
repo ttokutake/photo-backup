@@ -206,6 +206,15 @@ export class Backup extends Component<Props, State> {
       if (source) source.value = "";
     this.setState(empty());
   }
+  canRemove() {
+    return (
+      !this.run &&
+      !this.state.reading &&
+      !this.state.resetting &&
+      (!this.state.started ||
+        (!!this.state.progress && !this.state.resume && !this.state.running))
+    );
+  }
   private resetTrial = async () => {
     const { member, refresh } = this.props;
     if (

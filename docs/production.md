@@ -175,3 +175,10 @@ INSERT INTO catalog_reset(confirmation) VALUES ('RESET PHOTO BACKUP');
 直後、アプリを開く前に先の照会を再実行する。`reset_trigger` だけが1で残りは全て0。応答が途切れた場合も照会を先に行い、再実行しない。全端末でページを再読み込みする。Access の許可設定・ログインセッション・端末の Wi-Fi 設定は維持される。必要なら再ログインし、各人が最初に認証済み API を使うと本人が再固定される。
 
 [ポイントインタイムリカバリ](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) は SQL と同じ DO 内の旧 KV の双方を過去30日間の復元対象とする。初期化は現行データの論理削除であり、復元履歴の消去ではない。復旧時は先に利用を停止し、本人の紐付けと B2 の原本を確認し、未使用の SHARE_EPOCH に更新して旧共有を無効化する。移行後に本人情報を KV だけで判定する旧コードへ戻すと本人の再割当が起こり得るため、そのままロールバックしない。
+
+## 項目の完全削除を有効にする場合
+
+権限変更と実データの削除にはそれぞれ事前承認が必要。従来の readFiles・writeFiles のみのキーでは削除は利用できない。試用目録の初期化とは別の操作。
+
+- 管理者が [b2_create_key](https://www.backblaze.com/apidocs/b2-create-key) で専用バケットだけ、namePrefix は `photo-backup/v1/`、capabilities は readFiles・writeFiles・[listFiles](https://www.backblaze.com/apidocs/b2-list-file-versions)・[deleteFiles](https://www.backblaze.com/apidocs/b2-delete-file-version) の4つだけの新しい標準キーを準備する。管理用キーを Worker に置かない。画面上で権限を絞れない場合は広い権限で代用しない。
+- 配信承認後に Cloudflare の Workers & Pages → photo-backup → Settings → Variables and Secrets で既存の B2_KEY_ID と B2_APPLICATION_KEY を両方 Secret のまま同じ版で更新する。既存の Access、目録、PIN、バケットの公開範囲、保持設定は変えない。秘密値を GitHub やチャットには貼らない。旧キーは切替と動作を確認してから失効させる。

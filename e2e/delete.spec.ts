@@ -1,0 +1,167 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { expect, test } from "@playwright/test";
+
+test("自分の項目だけを選択して削除し、同じ原本を再登録できる", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const space = { "x-test-space": `trial-${randomUUID()}` };
+  const headers = { ...space, Origin: String(baseURL), "X-Photo-Member": "a" };
+  await page.setExtraHTTPHeaders(space);
+  await page.goto("/");
+  const upload = async () => {
+    await expect(page.locator("#pick")).toBeEnabled();
+    await page
+      .locator("#files")
+      .setInputFiles(["tests/fixtures/night.jpg", "tests/fixtures/dune.mp4"]);
+    await page.locator("#begin").click();
+    await expect(page.locator("#transfer")).toContainText("新規 2");
+    await expect(page.locator("section button")).toHaveCount(2);
+  };
+  await upload();
+  const tile = page.locator('section button[aria-label*="night.jpg"]');
+  const id = await tile.getAttribute("data-id");
+  const path = `/api/media/${id}`;
+  const thumb = await tile.locator("img").getAttribute("src");
+  if (!thumb) throw Error();
+  const tag = (await request.get(thumb, { headers })).headers().etag;
+  expect(tag).toBeTruthy();
+  await tile.tap();
+  await page.locator("#share").click();
+  await expect(page.locator("#share")).toHaveText("共有を解除");
+  const partner = { ...headers, "x-scenario": "b", "X-Photo-Member": "b" };
+  expect((await request.delete(path, { headers: partner })).status()).toBe(404);
+  const denied: Record<string, string>[] = [
+    { "x-scenario": "anonymous" },
+    { "x-scenario": "expired" },
+    { Origin: "null" },
+    { "X-Photo-Member": "b" },
+  ];
+  for (const extra of denied) {
+    expect([401, 403]).toContain(
+      (
+        await request.delete(path, { headers: { ...headers, ...extra } })
+      ).status(),
+    );
+  }
+  expect(
+    (await request.get(`${path}/original`, { headers: partner })).status(),
+  ).toBe(200);
+  await page.getByRole("button", { name: "詳細" }).click();
+  page.once("dialog", async (d) => {
+    expect(d.message()).toContain("1件");
+    await d.dismiss();
+  });
+  await page.locator("#metadata .remove").click();
+  await expect(page.locator("#preview")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await tile.press("Shift+Enter");
+  await page.locator('section button[aria-label*="dune.mp4"]').tap();
+  page.once("dialog", async (d) => {
+    expect(d.message()).toContain("2件");
+    await d.accept();
+  });
+  await page.locator("#selection .remove").click();
+  await expect(page.getByText("2 / 2件の削除を確認しました。")).toBeVisible();
+  await expect(tile).toHaveCount(0);
+  for (const viewer of [headers, partner]) {
+    for (const url of [thumb, `${path}/original`, `${path}/download`]) {
+      const res = await request.get(url, {
+        headers: { ...viewer, "If-None-Match": tag },
+      });
+      expect(res.status()).toBe(404);
+      expect(res.headers()["x-mock-reads"]).toBe("0");
+    }
+  }
+  await upload();
+  expect(
+    await page
+      .locator("section button")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-id"))),
+  ).not.toContain(id);
+  expect(
+    await (await request.get("/api/media", { headers: partner })).json(),
+  ).toEqual([]);
+});
+
+test("権限不足では目録を残し、応答喪失後は未削除版だけ再試行する", async ({
+  page,
+  request,
+  baseURL,
+}) => {
+  const space = { "x-test-space": `trial-${randomUUID()}` };
+  const headers = { ...space, Origin: String(baseURL), "X-Photo-Member": "a" };
+  await page.setExtraHTTPHeaders(space);
+  await page.goto("/");
+  await expect(page.locator("#pick")).toBeEnabled();
+  await page.locator("#files").setInputFiles("tests/fixtures/night.jpg");
+  const start = page.waitForRequest("**/api/uploads");
+  await page.locator("#begin").click();
+  const data = (await start).postDataJSON();
+  const tile = page.locator("section button").first();
+  await expect(tile).toBeVisible();
+  const id = await tile.getAttribute("data-id");
+  const path = `/api/media/${id}`;
+  const fault = (file: string, mode: string) =>
+    writeFileSync(`.seed/${file}.fault`, mode);
+  const remove = async () => {
+    await tile.tap();
+    await page.getByRole("button", { name: "詳細" }).click();
+    page.once("dialog", (d) => d.accept());
+    await page.locator("#metadata .remove").click();
+  };
+  fault(String(id), "forbid-versions");
+  await remove();
+  await expect(page.getByText(/保存先の権限/)).toBeVisible();
+  fault(String(id), "hold-versions");
+  fault(`${id}-thumb.jpg`, "forbid-DELETE");
+  const active = request.delete(path, { headers });
+  try {
+    await expect
+      .poll(
+        () =>
+          readFileSync(`.seed/${id}.trace`, "utf8").trim().split("\n").length,
+      )
+      .toBe(2);
+    expect((await request.delete(path, { headers })).status()).toBe(409);
+    expect(
+      (await request.post("/api/uploads", { headers, data })).status(),
+    ).toBe(409);
+    expect((await request.post("/api/trial-reset", { headers })).status()).toBe(
+      409,
+    );
+  } finally {
+    fault(String(id), "");
+  }
+  expect((await active).status()).toBe(424);
+  expect((await request.get(`${path}/original`, { headers })).status()).toBe(
+    200,
+  );
+  expect((await request.put(`${path}/share`, { headers })).status()).toBe(204);
+  fault(`${id}-thumb.jpg`, "lost-DELETE");
+  await remove();
+  await expect(page.getByText("削除を再試行", { exact: true })).toBeVisible();
+  const partner = { ...headers, "x-scenario": "b", "X-Photo-Member": "b" };
+  expect(
+    await (await request.get("/api/media", { headers: partner })).json(),
+  ).toEqual([]);
+  expect((await request.get(`${path}/original`, { headers })).status()).toBe(
+    404,
+  );
+  expect((await request.put(`${path}/share`, { headers })).status()).toBe(404);
+  expect((await request.post("/api/uploads", { headers, data })).status()).toBe(
+    409,
+  );
+  page.once("dialog", (d) => d.accept());
+  await tile.tap();
+  await expect(tile).toHaveCount(0);
+  expect(
+    readFileSync(`.seed/${id}-thumb.jpg.trace`, "utf8").match(/DELETE/g),
+  ).toHaveLength(2);
+  expect(
+    readFileSync(`.seed/${id}.jpg.trace`, "utf8").match(/DELETE/g),
+  ).toHaveLength(1);
+});

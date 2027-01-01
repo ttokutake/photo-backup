@@ -18,10 +18,12 @@ function Viewer({
   group,
   index,
   member,
+  remove,
   update,
   close,
 }: Preview & {
   member: string;
+  remove: (items: Media[]) => void;
   update: (item: Media) => void;
   close: () => void;
 }) {
@@ -164,6 +166,16 @@ function Viewer({
                   : "自分のみ"
                 : "相手から共有"}
             </p>
+            {item.mine && (
+              <button
+                type="button"
+                className="remove"
+                disabled={!!sharing && !sharing.failed}
+                onClick={() => remove([item])}
+              >
+                削除
+              </button>
+            )}
           </div>
         )}
         {sharing?.id === item.id && sharing.failed && (
@@ -309,6 +321,9 @@ function App() {
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
+  const deletion = useRef<HTMLDialogElement>(null);
+  const [deleting, setDeleting] = useState("");
+  const [message, setMessage] = useState("");
   const [filter, setFilter] = useState(0);
   const [chosen, choose] = useState<Set<string>>();
   const [preview, show] = useState<Preview>();
@@ -332,6 +347,9 @@ function App() {
   }, []);
   const clear = useCallback((preserve = false) => {
     pending.current?.abort();
+    deletion.current?.close();
+    setDeleting("");
+    setMessage("");
     backup.current?.clear(preserve);
     setSaved(false);
     setPage(undefined);
@@ -455,6 +473,71 @@ function App() {
     requestedPeriod.current = value;
     void load({ replace: page });
   };
+  const selected = chosen ? shown.filter((item) => chosen.has(item.id)) : [];
+  async function remove(targets: Media[]) {
+    if (
+      !page ||
+      !targets.length ||
+      targets.some((item) => !item.mine) ||
+      deletion.current?.open
+    )
+      return;
+    if (loading || !backup.current?.canRemove()) {
+      window.alert("読み込みやバックアップを終了してから削除してください。");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Photo Backup から自分の写真・動画 ${targets.length}件を完全に削除しますか？共有も解除され、元に戻せません。端末や Google フォトの原本は残ります。`,
+      )
+    )
+      return;
+    show(undefined);
+    choose(undefined);
+    if (backup.current.state.started) backup.current.clear();
+    setSaved(false);
+    setMessage("");
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
+    deletion.current?.showModal();
+    let done = 0;
+    let error = "";
+    try {
+      for (const item of targets) {
+        setDeleting(`削除中 ${done + 1} / ${targets.length}件`);
+        const response = await fetch(`/api/media/${item.id}`, {
+          method: "DELETE",
+          headers: { "X-Photo-Member": page.member },
+          redirect: "error",
+          signal,
+        });
+        if (response.status !== 204) {
+          error =
+            response.status === 424
+              ? "保存先の権限が不足しています。管理者に確認してください。"
+              : "削除を完了できませんでした。一覧を確認して再試行してください。";
+          break;
+        }
+        done++;
+      }
+    } catch {
+      error = "削除結果が不明です。一覧を確認してください。";
+    }
+    if (signal.aborted) return;
+    deletion.current?.close();
+    setDeleting("");
+    setMessage(`${done} / ${targets.length}件の削除を確認しました。${error}`);
+    if (error || saved || (page.cursor && targets.length === page.items.length))
+      void load({ replace: page });
+    else {
+      const ids = new Set(targets.map((item) => item.id));
+      setPage({
+        ...page,
+        items: page.items.filter((item) => !ids.has(item.id)),
+      });
+    }
+  }
   function toggle(item: Media) {
     const next = new Set(chosen);
     if (!next.delete(item.id)) next.add(item.id);
@@ -469,11 +552,28 @@ function App() {
       refresh={refresh}
       onSaved={() => setSaved(true)}
     >
+      <dialog
+        ref={deletion}
+        aria-label="削除中"
+        onCancel={(e) => e.preventDefault()}
+      >
+        <p role="status">{deleting}</p>
+      </dialog>
+      {message && <p role="status">{message}</p>}
       <div className="toolbar" id="selection" hidden={!chosen}>
         <button type="button" onClick={() => choose(undefined)}>
           選択終了
         </button>
         <output>{chosen?.size ?? 0}件選択中</output>
+        {selected.length > 0 && selected.every((item) => item.mine) && (
+          <button
+            type="button"
+            className="remove"
+            onClick={() => remove(selected)}
+          >
+            削除
+          </button>
+        )}
         <button
           type="button"
           disabled={chosen?.size === shown.length}
@@ -484,10 +584,10 @@ function App() {
         <button
           type="button"
           id="inspect"
-          disabled={!chosen?.size}
+          disabled={!chosen?.size || selected.some((item) => item.deleting)}
           onClick={() =>
             show({
-              group: shown.filter((item) => chosen?.has(item.id)),
+              group: selected,
               index: 0,
             })
           }
@@ -566,7 +666,7 @@ function App() {
                 type="button"
                 key={item.id}
                 data-id={item.id}
-                aria-label={`${item.title}、${item.kind === "video" ? "動画" : "写真"}${item.shared ? "、共有中" : ""}`}
+                aria-label={`${item.deleting ? "削除を再試行、" : ""}${item.title}、${item.kind === "video" ? "動画" : "写真"}${item.shared ? "、共有中" : ""}`}
                 hidden={!visible.has(item.id)}
                 aria-pressed={chosen?.has(item.id)}
                 title="長押しまたは Shift + Enter で選択"
@@ -604,7 +704,11 @@ function App() {
                   // 長押しやスワイプ直後の合成クリックでは閲覧も選択も行わない。
                   if (e.detail && press.current.ignore) return;
                   if (chosen || e.shiftKey) toggle(item);
-                  else show({ group: shown, index: shown.indexOf(item) });
+                  else if (item.deleting) void remove([item]);
+                  else {
+                    const group = shown.filter((m) => !m.deleting);
+                    show({ group, index: group.indexOf(item) });
+                  }
                 }}
               >
                 {item.preview && (
@@ -614,7 +718,8 @@ function App() {
                     thumbnailVersion={item.thumbnailVersion}
                   />
                 )}
-                {!item.preview && (
+                {item.deleting && <span>削除を再試行</span>}
+                {!item.deleting && !item.preview && (
                   <Icon name={item.kind === "video" ? "video" : "photo"} />
                 )}
                 {item.shared && (
@@ -644,6 +749,7 @@ function App() {
       {preview && page && (
         <Viewer
           {...preview}
+          remove={remove}
           member={page.member}
           update={(updated) => {
             const replace = (m: Media) => (m.id === updated.id ? updated : m);
