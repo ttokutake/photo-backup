@@ -7,7 +7,7 @@ import {
   type Receipt,
 } from "../shared/backup";
 import { capture } from "./capture";
-import { type Checkpoint, digest, forget } from "./checkpoint";
+import { type Checkpoint, forget } from "./checkpoint";
 
 async function thumbnail(file: File, type: Format): Promise<Blob> {
   const canvas = document.createElement("canvas");
@@ -78,7 +78,6 @@ export type Candidate = {
   key: number;
   file: File;
   sidecar?: File;
-  restoredDate?: string;
   type: Format;
   checked: boolean;
   status?: string;
@@ -131,7 +130,7 @@ async function upload(
   signal: AbortSignal,
   describe: (text: string) => void,
   acknowledge: (bytes: number) => void,
-  remember: (confirmed: number) => Promise<void>,
+  makePreview: () => Promise<Blob>,
 ) {
   const manifest = JSON.stringify({
     title: file.name,
@@ -170,7 +169,6 @@ async function upload(
       if (start.complete) return id === undefined;
       id = start.id;
       confirmed = start.next;
-      await remember(Math.min(file.size, confirmed * block));
       const base = `/api/uploads/${id}/`;
       for (let i = start.next; i < hashes.length; i++) {
         const offset = i * block;
@@ -190,11 +188,10 @@ async function upload(
         )
           throw Error("part");
         confirmPart(i);
-        await remember(Math.min(file.size, confirmed * block));
       }
       if (!preview) {
         describe("サムネイルを作成中");
-        preview = await thumbnail(file, type);
+        preview = await makePreview();
       }
       describe("保存を確認中");
       const finished = await send(`${base}finish`, preview);
@@ -237,62 +234,68 @@ export async function runBackup(
   candidates: Candidate[],
   who: string,
   generation: string,
-  signal: AbortSignal,
+  controller: AbortController,
   beforeSend: (recovering: boolean) => Promise<AbortSignal>,
   report: (progress: Progress) => void,
   save: (record: Checkpoint) => Promise<void>,
 ) {
-  let recovery: "available" | "waiting" | "used" = "available";
-  let resumedFile = false;
-  const send = async (
-    path: string,
-    body: BodyInit,
-    method = "PUT",
-  ): Promise<Receipt> => {
-    const transport = await beforeSend(recovery === "waiting");
-    signal.throwIfAborted();
-    if (recovery === "waiting") {
-      recovery = "used";
-      resumedFile = true;
-    }
-    let result: Response | undefined;
-    try {
-      result = await fetch(path, {
-        method,
-        body,
-        headers: { "X-Photo-Member": who, "X-Photo-Generation": generation },
-        // ログインへのリダイレクトを一時的な通信障害と誤認しない。
-        redirect: "manual",
-        signal: transport,
-      });
-      if ([408, 429, 500, 502, 503, 504].includes(result.status))
-        throw new TransientFailure(result.headers.get("Retry-After"));
-      if (
-        [401, 403].includes(result.status) ||
-        result.type === "opaqueredirect"
-      )
-        forget();
-      if (!result.ok) throw Error(String(result.status));
-      return await result.json();
-    } catch (error) {
+  const { signal } = controller;
+  let recovered = false;
+  function sender() {
+    let recovery: "available" | "waiting" | "used" = "available";
+
+    return async (
+      path: string,
+      body: BodyInit,
+      method = "PUT",
+    ): Promise<Receipt> => {
+      const transport = await beforeSend(recovery === "waiting");
       signal.throwIfAborted();
-      // 非表示中の一時障害だけ、次の受領照合を前景復帰まで保留する。
-      // 復帰後の再試行にも失敗したら、再び自動で送らない。
-      const offline = transport.reason === "offline" && !result;
-      if (
-        !(error instanceof TransientFailure) &&
-        !(error instanceof TypeError && !result) &&
-        !offline
-      )
-        throw error;
-      if (resumedFile) throw Error("resume");
-      if (document.hidden || offline) {
-        if (recovery !== "available") throw Error("resume");
-        recovery = "waiting";
+      if (recovery === "waiting") {
+        recovery = "used";
+        recovered = true;
       }
-      throw error instanceof TransientFailure ? error : new TransientFailure();
-    }
-  };
+      let result: Response | undefined;
+      try {
+        result = await fetch(path, {
+          method,
+          body,
+          headers: { "X-Photo-Member": who, "X-Photo-Generation": generation },
+          // ログインへのリダイレクトを一時的な通信障害と誤認しない。
+          redirect: "manual",
+          signal: transport,
+        });
+        if ([408, 429, 500, 502, 503, 504].includes(result.status))
+          throw new TransientFailure(result.headers.get("Retry-After"));
+        if (
+          [401, 403].includes(result.status) ||
+          result.type === "opaqueredirect"
+        )
+          forget();
+        if (!result.ok) throw Error(String(result.status));
+        return await result.json();
+      } catch (error) {
+        signal.throwIfAborted();
+        // 非表示中の一時障害だけ、次の受領照合を前景復帰まで保留する。
+        // 復帰後の再試行にも失敗したら、再び自動で送らない。
+        const offline = transport.reason === "offline" && !result;
+        if (
+          !(error instanceof TransientFailure) &&
+          !(error instanceof TypeError && !result) &&
+          !offline
+        )
+          throw error;
+        if (recovery === "used") throw Error("resume");
+        if (document.hidden || offline) {
+          if (recovered || recovery !== "available") throw Error("resume");
+          recovery = "waiting";
+        }
+        throw error instanceof TransientFailure
+          ? error
+          : new TransientFailure();
+      }
+    };
+  }
   const chosen = candidates.filter((c) => c.checked && !c.done);
   let processedBytes = 0,
     saved = 0,
@@ -309,7 +312,8 @@ export async function runBackup(
     bytes += c.file.size;
     sent += c.sent ?? 0;
   }
-  const total = chosen.length + saved + duplicates;
+  const initial = saved + duplicates;
+  const total = chosen.length + initial;
 
   let current = "",
     stage = "";
@@ -325,55 +329,89 @@ export async function runBackup(
       current,
       stage,
     });
-  for (const [index, c] of chosen.entries()) {
-    const { file, type } = c;
-    try {
-      current = `${saved + duplicates + 1}件目 ・ ${file.name}`;
-      c.status = "処理中";
-      const describe = (text: string) => {
-        if (!signal.aborted) {
-          stage = text;
-          update();
-        }
-      };
-      describe("内容を確認中");
-      let lastPercent = 0;
-      c.hashes ??= await fingerprint(file, signal, (n) => {
-        const percent = Math.floor((n * 100) / file.size);
-        if (lastPercent !== percent) describe(`内容を確認中 ${percent}%`);
-        lastPercent = percent;
-      });
-      describe("撮影日を確認中");
-      const captured = c.restoredDate ?? (await capture(file, type, c.sidecar));
+  // 1 区間で収まる写真のみ 2 枚まで。大きい原本と動画は単独で送る。
+  const small = (c: Candidate) =>
+    c.type.startsWith("image/") && c.file.size <= block;
+
+  // 写真の展開とハッシュ計算は並べず、転送だけを重ねる。
+  let cpu = Promise.resolve();
+  function serial<T>(work: () => Promise<T>) {
+    const task = cpu.then(() => {
       signal.throwIfAborted();
-      const record = {
-        captured,
-        name: file.name.slice(0, 255),
-        bytes: file.size,
-        digest: await digest(c.hashes),
-        processed: saved + duplicates,
-        total,
-        upcoming: chosen
-          .slice(index + 1, index + 9)
-          .map((n) => n.file.name.slice(0, 255)),
-      };
+      return work();
+    });
+    cpu = task.then(
+      () => {},
+      () => {},
+    );
+    return task;
+  }
+  await save({ processed: initial, total });
+  let stopped: Candidate | undefined;
+  const active = new Set<string>();
+  const deferred: number[] = [];
+  const stages = new Map<number, string>();
+  const label = (i: number) =>
+    `${initial + i + 1}件目 ・ ${chosen[i].file.name}`;
+  function refresh() {
+    if (signal.aborted) return;
+    // 先に始めた項目を優先し、2 枚の通知が交互に点滅するのを防ぐ。
+    const focus = stages.entries().next().value;
+    if (focus) {
+      current = label(focus[0]);
+      stage = focus[1];
+    }
+    update();
+  }
+  async function transfer(index: number) {
+    const c = chosen[index];
+    let key: string | undefined;
+    const { file, type } = c;
+    const describe = (text: string) => {
+      stages.set(index, text);
+      refresh();
+    };
+    try {
+      c.status = "処理中";
+      const { hashes, captured } = await serial(async () => {
+        describe("内容を確認中");
+        let lastPercent = 0;
+        c.hashes ??= await fingerprint(file, signal, (n) => {
+          const percent = Math.floor((n * 100) / file.size);
+          if (percent !== lastPercent) describe(`内容を確認中 ${percent}%`);
+          lastPercent = percent;
+        });
+        describe("撮影日を確認中");
+        return {
+          hashes: c.hashes,
+          captured: await capture(file, type, c.sidecar),
+        };
+      });
+      // 同じ内容の予約を競合させない。別の写真を先に送り、重複は後で照合する。
+      if (active.has(hashes[0])) {
+        deferred.push(index);
+        delete c.status;
+        return;
+      }
+      key = hashes[0];
+      active.add(key);
+      signal.throwIfAborted();
       const duplicate = await upload(
         file,
         type,
-        c.hashes,
+        hashes,
         captured,
-        send,
+        sender(),
         signal,
         describe,
         (acknowledged) => {
           c.sent = (c.sent ?? 0) + acknowledged;
           sent += acknowledged;
-          update();
+          refresh();
         },
-        (confirmed) => save({ ...record, confirmed }),
+        () => serial(() => thumbnail(file, type)),
       );
       signal.throwIfAborted();
-      resumedFile = false;
       c.done = true;
       c.checked = false;
       delete c.hashes;
@@ -381,9 +419,17 @@ export async function runBackup(
       processedBytes += file.size;
       if (duplicate) duplicates++;
       else saved++;
-
-      update();
+      stages.delete(index);
+      refresh();
+      if (saved + duplicates < total)
+        await save({ processed: saved + duplicates, total });
     } catch (error) {
+      if (stopped) {
+        c.status = "一時停止";
+        return;
+      }
+      stopped = c;
+      current = label(index);
       c.status = signal.aborted
         ? "一時停止"
         : error instanceof Error && error.message === "507"
@@ -400,10 +446,29 @@ export async function runBackup(
                 ? "自動再試行を停止。時間をおいて再開してください。"
                 : "失敗しました。接続やファイルを確認してください。";
       update(signal.aborted ? 0 : 1);
-
-      return c;
+      if (!signal.aborted) controller.abort("failed");
+    } finally {
+      if (key) active.delete(key);
+      stages.delete(index);
     }
   }
+  let next = 0;
+  async function photos() {
+    while (!stopped && next < chosen.length && small(chosen[next]))
+      await transfer(next++);
+  }
+  while (!stopped && next < chosen.length) {
+    if (!small(chosen[next])) await transfer(next++);
+    else {
+      await Promise.all([photos(), photos()]);
+      for (const index of deferred) {
+        if (stopped) break;
+        await transfer(index);
+      }
+      deferred.length = 0;
+    }
+  }
+  if (stopped) return stopped;
   current = "";
   stage = "処理完了 100%";
   update();

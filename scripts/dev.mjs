@@ -47,7 +47,7 @@ async function object(request) {
             : "create"
           : request.method;
     appendFileSync(`${path}.trace`, `${op}\n`);
-    if (fault === "hold-versions" && op === "versions") {
+    if (fault === `hold-${op}`) {
       for (
         let n = 0;
         n < 200 && readFileSync(`${path}.fault`, "utf8") === fault;

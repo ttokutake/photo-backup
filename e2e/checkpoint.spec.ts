@@ -1,4 +1,9 @@
-import { randomUUID } from "node:crypto";
+import {
+  createCipheriv,
+  createHash,
+  randomBytes,
+  randomUUID,
+} from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { block } from "../shared/backup";
@@ -97,4 +102,51 @@ test("手動停止は画面復帰で解除せず、再開時は完了済みの�
     timeout: 12000,
   });
   expect(writes).toEqual([...before, "uploads", "1", "finish"]);
+});
+
+test("旧記録は件数だけ引き継ぎ、既存の名前や区間数で選択を制限しない", async ({
+  page,
+}) => {
+  const list = page.waitForResponse("**/api/media");
+  await page.goto("/");
+  const headers = (await list).headers();
+  const session = [
+    headers["x-photo-member"],
+    headers["x-photo-catalog-id"],
+    headers["x-photo-generation"],
+  ].join(":");
+  const iv = randomBytes(12);
+  const cipher = createCipheriv(
+    "aes-256-gcm",
+    createHash("sha256").update(session).digest(),
+    iv,
+  );
+  const record = {
+    name: "old.jpg",
+    bytes: 4321,
+    confirmed: 4321,
+    processed: 22,
+    total: 870,
+    digest: "0".repeat(64),
+    upcoming: ["secret.jpg"],
+  };
+  const text = JSON.stringify({ record, until: Date.now() + 60000 });
+  const value = Buffer.concat([
+    iv,
+    cipher.update(text),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]).toString("base64");
+  await page.evaluate(
+    ([key, value]) => localStorage.setItem(key, value),
+    [key, value],
+  );
+  await page.reload();
+  await page.locator("#pick").click();
+  await expect(page.locator("#resumeRecord")).toContainText("22 / 870");
+  await expect(page.locator("#resumeRecord")).not.toContainText(".jpg");
+  const pick = page.waitForEvent("filechooser");
+  await page.locator("#pickFiles").click();
+  await (await pick).setFiles("tests/fixtures/night.jpg");
+  await expect(page.locator("#begin")).toBeEnabled();
 });

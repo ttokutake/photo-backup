@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { fingerprint, maxFile } from "../shared/backup";
+import { maxFile } from "../shared/backup";
 import {
   type Candidate,
   format,
@@ -16,7 +16,7 @@ import {
   size,
 } from "./backup";
 import { sidecars } from "./capture";
-import { type Checkpoint, digest, forget, restore, writer } from "./checkpoint";
+import { type Checkpoint, forget, restore, writer } from "./checkpoint";
 import { Icon } from "./Icon";
 
 const pageSize = 50;
@@ -196,7 +196,6 @@ export class Backup extends Component<Props, State> {
   private files = createRef<HTMLInputElement>();
   private directory = createRef<HTMLInputElement>();
   private scan: FileList | null = null;
-  private resumeFile = createRef<HTMLInputElement>();
   private picker?: {
     source: HTMLInputElement;
     session: string;
@@ -228,11 +227,7 @@ export class Backup extends Component<Props, State> {
   };
   componentDidMount() {
     this.directory.current?.addEventListener("input", this.fileChange);
-    for (const input of [
-      this.files.current,
-      this.directory.current,
-      this.resumeFile.current,
-    ]) {
+    for (const input of [this.files.current, this.directory.current]) {
       input?.addEventListener("change", this.fileChange);
       input?.addEventListener("cancel", this.cancel);
     }
@@ -244,11 +239,7 @@ export class Backup extends Component<Props, State> {
   componentWillUnmount() {
     this.directory.current?.removeEventListener("input", this.fileChange);
     this.decision?.resolve(false);
-    for (const input of [
-      this.files.current,
-      this.directory.current,
-      this.resumeFile.current,
-    ]) {
+    for (const input of [this.files.current, this.directory.current]) {
       input?.removeEventListener("change", this.fileChange);
       input?.removeEventListener("cancel", this.cancel);
     }
@@ -348,11 +339,7 @@ export class Backup extends Component<Props, State> {
     this.dismissed = false;
     this.invalidatePicker();
     this.scan = null;
-    for (const source of [
-      this.files.current,
-      this.directory.current,
-      this.resumeFile.current,
-    ])
+    for (const source of [this.files.current, this.directory.current])
       if (source) source.value = "";
     this.setState(empty());
   }
@@ -498,14 +485,14 @@ export class Backup extends Component<Props, State> {
     });
     source.click();
   };
-  private cancel = (event?: Event) => {
+  private cancel = (event: Event) => {
     if (
       this.scan ||
-      (event &&
-        (!this.picker?.pending || event.currentTarget !== this.picker.source))
+      !this.picker?.pending ||
+      event.currentTarget !== this.picker.source
     )
       return;
-    if (this.picker) this.picker.source.value = "";
+    this.picker.source.value = "";
     this.picker = undefined;
     this.setState({ scanning: "" });
   };
@@ -537,57 +524,6 @@ export class Backup extends Component<Props, State> {
     if (this.props.member === this.owner && !this.addition.current?.open)
       this.addition.current?.showModal();
     this.scan = files;
-    const checkpoint = this.state.checkpoint;
-    if (
-      source === this.resumeFile.current &&
-      (!checkpoint || files.length !== 1)
-    ) {
-      this.scan = null;
-      source.value = "";
-      this.cancel();
-      return;
-    }
-    if (source === this.resumeFile.current && checkpoint) {
-      const file = files[0];
-      this.setState({ reading: true, scanning: "内容を確認中…" });
-      try {
-        const type = format(file);
-        if (!type || file.size !== checkpoint.bytes) throw Error();
-        const hashes = await fingerprint(
-          file,
-          new AbortController().signal,
-          () => {},
-        );
-        if ((await digest(hashes)) !== checkpoint.digest) throw Error();
-        if (this.scan !== files) return;
-        source.value = "";
-        this.scan = null;
-        this.setState({
-          reading: false,
-          scanning: "",
-          candidates: [
-            {
-              key: 0,
-              file,
-              type,
-              restoredDate: checkpoint.captured,
-              checked: true,
-              done: false,
-              hashes,
-            },
-          ],
-        });
-      } catch {
-        if (this.scan !== files) return;
-        source.value = "";
-        this.scan = null;
-        this.setState({
-          reading: false,
-          scanning: "元のファイルを確認できません。選び直してください。",
-        });
-      }
-      return;
-    }
     const total = files.length;
     const companion =
       source === this.directory.current ? sidecars(files) : undefined;
@@ -658,9 +594,16 @@ export class Backup extends Component<Props, State> {
     // 転送処理専用の作業コピーを使い、React が保持する選択ファイルは変更しない。
     const queue = candidates.map((c) => ({ ...c }));
     const run = { controller, queue, transport: new AbortController() };
-    controller.signal.addEventListener("abort", () => run.transport.abort(), {
-      once: true,
-    });
+    controller.signal.addEventListener(
+      "abort",
+      () => {
+        run.transport.abort();
+        this.release();
+      },
+      {
+        once: true,
+      },
+    );
     this.run = run;
     this.addition.current?.close();
     this.setState(
@@ -671,7 +614,7 @@ export class Backup extends Component<Props, State> {
       queue,
       member,
       this.props.generation,
-      controller.signal,
+      controller,
       async (recovering) => {
         controller.signal.throwIfAborted();
         if (recovering && document.hidden)
@@ -874,24 +817,12 @@ export class Backup extends Component<Props, State> {
                 閉じる
               </button>
             </div>
-            <input type="file" id="resumeFile" hidden ref={this.resumeFile} />
             {checkpoint && !waiting && (
               <section id="resumeRecord">
                 <strong>
-                  前回の続き ・ {checkpoint.processed} / {checkpoint.total}
+                  前回 ・ {checkpoint.processed} / {checkpoint.total}
                   件処理済み
                 </strong>
-                <p>
-                  {checkpoint.name} ・ 前回確認 {size(checkpoint.confirmed)} /{" "}
-                  {size(checkpoint.bytes)}
-                </p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => this.choose(this.resumeFile.current)}
-                >
-                  この原本を選び直す
-                </button>
                 <button
                   type="button"
                   disabled={busy}
@@ -902,14 +833,6 @@ export class Backup extends Component<Props, State> {
                 >
                   記録を消す
                 </button>
-                {!!checkpoint.upcoming.length && (
-                  <details>
-                    <summary>ほかの未処理分（先頭8件まで）</summary>
-                    <p>{checkpoint.upcoming.join("、")}</p>
-                    {checkpoint.total - checkpoint.processed > 9 &&
-                      "ほか…"}{" "}
-                  </details>
-                )}
               </section>
             )}
             <p id="scanning" hidden={!scanning} aria-live="polite">

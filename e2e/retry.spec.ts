@@ -318,3 +318,33 @@ for (const status of [503, 403, 200, 0])
           : []),
     ]);
   });
+
+test("並行中の429は該当写真だけ待ち、もう一方の確定分は送らない", async ({
+  page,
+}) => {
+  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+  await pick(page);
+  await page.locator("#files").setInputFiles({
+    name: "second.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.concat([
+      readFileSync("tests/fixtures/night.jpg"),
+      Buffer.from([1]),
+    ]),
+  });
+  let parts = 0,
+    checks = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/uploads")) checks++;
+  });
+  await page.route("**/api/uploads/*/0", async (route) => {
+    if (++parts === 1)
+      return route.fulfill({ status: 429, headers: { "Retry-After": "12" } });
+    await route.continue();
+  });
+  await page.locator("#begin").click();
+  await expect(page.locator("#results")).toContainText("新規 1");
+  await advanceRetry(page, 1, 12);
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%");
+  expect([checks, parts]).toEqual([3, 3]);
+});

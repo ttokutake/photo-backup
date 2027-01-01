@@ -449,11 +449,14 @@ test("duplicate receipts update each page immediately without any PUT", async ({
   page.on("request", (r) => {
     if (new URL(r.url()).pathname === "/api/media") lists++;
   });
-  let checks = 0;
+  const held = Promise.withResolvers<string>();
   const writes: string[] = [];
   await page.route("**/api/uploads**", async (route) => {
     writes.push(route.request().method());
-    if (++checks === 52) await gate.promise;
+    if (writes.length === 52) {
+      held.resolve(route.request().postDataJSON().title);
+      await gate.promise;
+    }
     await route.fulfill({ json: { complete: true, next: 1, id: "saved" } });
   });
   const buffer = readFileSync(jpeg);
@@ -469,14 +472,28 @@ test("duplicate receipts update each page immediately without any PUT", async ({
   await expect(page.locator("#results")).toContainText("保存済み 51", {
     timeout: 12000,
   });
-  await expect(page.locator('[data-saved="existing"]')).toHaveCount(50);
+  // 並行処理では最後に照合した候補が一覧の末尾とは限らない。
+  const waiting = await held.promise;
+  const checkPage = async (start: number, end: number, pending?: string) => {
+    const names = Array.from(
+      { length: end - start },
+      (_, i) => `${start + i}.jpg`,
+    ).filter((name) => name !== pending);
+    await expect(page.locator('label:has([data-saved="existing"])')).toHaveText(
+      names.map((name) => `${name}保存済み`),
+    );
+  };
+  await checkPage(0, 50, waiting);
   await page.locator("#showTransfer").click();
   await page.locator("#choices summary").click();
   await page.locator("#nextPage").click();
-  await expect(page.locator('[data-saved="existing"]')).toHaveText("保存済み");
+  await checkPage(50, 52, waiting);
   await expect(page.locator("#volume")).toContainText("送信確認済み 0 KB");
   gate.resolve();
   await expect(page.locator("#results")).toContainText("保存済み 52");
+  await checkPage(50, 52);
+  await page.locator("#backPage").click();
+  await checkPage(0, 50);
   expect(writes).toEqual(Array(52).fill("POST"));
   await page.locator("#dismiss").click();
   await page.locator("#transferAction").click();
