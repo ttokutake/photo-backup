@@ -584,7 +584,7 @@ test("narrow gallery, desktop dialog, keyboard focus and photo gestures", async 
   await page.getByRole("button", { name: "詳細" }).click();
   await expect(page.locator("#title")).toHaveText("夜明けの山");
   const swipe = async (dx: number, dy: number, fingers = 1) =>
-    page.locator("#viewer img, #viewer video").evaluate(
+    page.locator("#viewer > :not([hidden])").evaluate(
       (el, [x, y, count]) => {
         const start = { clientX: 180, clientY: 300 };
         el.dispatchEvent(
@@ -606,11 +606,26 @@ test("narrow gallery, desktop dialog, keyboard focus and photo gestures", async 
   await swipe(-120, 0, 2);
   await swipe(-15, 5);
   await expect(preview).toHaveAttribute("aria-label", "夜明けの山");
+  const waiting = Promise.withResolvers<void>();
+  const requested = page.waitForRequest("**/api/media/forest/original");
+  await page.route("**/api/media/forest/original", async (route) => {
+    await waiting.promise;
+    await route.continue().catch(() => {});
+  });
   await swipe(-120, 5);
+  await requested;
+  await expect(page.locator("#viewer img")).toBeHidden();
+  await expect(page.locator("#viewer [aria-busy=true]")).toBeVisible();
   await expect(preview).toHaveAttribute("aria-label", "森の朝");
   await expect(page.locator("#title")).toHaveCount(0);
   const back = page.waitForResponse("**/api/media/dawn/original");
   await swipe(120, 0);
+  waiting.resolve();
+  await expect(page.locator("#viewer img")).toBeVisible();
+  await expect(page.locator("#viewer img")).toHaveAttribute(
+    "alt",
+    "夜明けの山",
+  );
   const hit = await back;
   expect(hit.status()).toBe(204);
   expect(hit.headers()["x-mock-reads"]).toBe("0");

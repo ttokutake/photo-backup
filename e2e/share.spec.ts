@@ -182,3 +182,52 @@ test("48件ずつ送り、途中で拒否されたら後続も再送も行わな
   expect(lists).toBe(2);
   expect(sizes).toEqual([48, 48]);
 });
+
+test("選択件数は左、操作は右にまとめ、取消や選択終了では通信しない", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.waitForLoadState("load");
+  const bar = page.locator("#selection");
+  await page.locator("[data-id=dawn]").press("Shift+Enter");
+  const buttons = bar.getByRole("button");
+  await expect(buttons).toHaveText(["共有", "削除", "選択終了"]);
+  await expect(bar.locator("output")).toHaveText("1件選択中");
+  const calls: string[] = [];
+  page.on("request", (req) => {
+    if (req.url().includes("/api/")) calls.push(req.url());
+  });
+  for (const width of [320, 360, 390, 1024]) {
+    await page.setViewportSize({ width, height: 700 });
+    const rects = await bar
+      .locator("output, button")
+      .evaluateAll((els) =>
+        els.map((el) => el.getBoundingClientRect().toJSON()),
+      );
+    const [count, share, , end] = rects;
+    const box = await bar.boundingBox();
+    if (!box) throw Error();
+    expect(count.left - box.x).toBe(10);
+    expect(share.left - count.right).toBeGreaterThanOrEqual(6);
+    expect(end.right).toBeLessThanOrEqual(width);
+    expect(box.x + box.width - end.right).toBeCloseTo(10);
+    for (const [i, rect] of rects.slice(1).entries()) {
+      expect(rect.height).toBeGreaterThanOrEqual(44);
+      expect(rect.width).toBeGreaterThanOrEqual(44);
+      expect(rect.top).toBe(share.top);
+      expect(rect.left - rects[i].right).toBeGreaterThanOrEqual(6);
+    }
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  }
+  for (const name of ["共有", "削除"]) {
+    await bar.getByRole("button", { name }).tap();
+    await page.getByRole("alertdialog").getByText("キャンセル").tap();
+  }
+  await bar.getByText("選択終了").tap();
+  await expect(bar).toBeHidden();
+  expect(calls).toEqual([]);
+});
