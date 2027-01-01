@@ -236,6 +236,11 @@ function Viewer({
           <Photo
             key={item.id}
             path={`${path}original`}
+            thumbnail={
+              item.preview && item.thumbnailVersion
+                ? `${path}thumb?v=${item.thumbnailVersion}`
+                : undefined
+            }
             title={item.title}
             member={member}
             catalog={item.direct ? undefined : catalog}
@@ -528,13 +533,13 @@ function App() {
     };
   }, []);
   const clear = useCallback(
-    (preserve = false) => {
+    (preserve = false, keepDisk = false) => {
       if (!preserve) {
         if (bookmark.current) requestedPeriod.current = "";
         bookmark.current = null;
         viewer.current = undefined;
         restore.current = null;
-        clearPhotos();
+        clearPhotos(keepDisk);
       }
       pending.current?.abort();
       operation.current?.close();
@@ -734,7 +739,7 @@ function App() {
     };
     const hide = () => {
       waiting = false;
-      flushSync(() => clear());
+      flushSync(() => clear(false, true));
     };
     window.addEventListener("online", online);
     document.addEventListener("visibilitychange", visibility);

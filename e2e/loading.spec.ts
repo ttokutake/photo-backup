@@ -36,7 +36,15 @@ for (const direct of [false, true]) {
     page.on("response", (r) => {
       if (r.url().includes("/dawn/original")) statuses.push(r.status());
     });
+    let thumbs = 0;
+    page.on("request", (req) => {
+      if (req.url().includes("/dawn/thumb")) thumbs++;
+    });
     await page.goto("/");
+    await page
+      .locator("[data-id=dawn] img")
+      .evaluate((el: HTMLImageElement) => el.decode());
+    expect(thumbs).toBe(1);
     const img = page.locator("#viewer img");
     const viewer = page.locator("#viewer");
     for (const [i, gate] of gates.entries()) {
@@ -47,6 +55,15 @@ for (const direct of [false, true]) {
         "1",
       );
       await expect(img).toBeHidden();
+      const canvas = viewer.locator("canvas");
+      await expect(canvas).toBeVisible();
+      expect(
+        await canvas.evaluate(
+          (c: HTMLCanvasElement) =>
+            c.getContext("2d")?.getImageData(0, 0, 1, 1).data[3],
+        ),
+      ).toBe(255);
+      const bounds = await canvas.boundingBox();
       await expect(viewer.getByRole("img")).toHaveCount(0);
       await expect(viewer).not.toContainText("読み込めません");
       await expect(viewer.locator("[aria-busy=true]")).toBeVisible();
@@ -58,10 +75,13 @@ for (const direct of [false, true]) {
         await expect(img).toHaveCount(0);
       } else {
         await expect(img).toBeVisible();
+        expect(await img.boundingBox()).toEqual(bounds);
         await expect(img).toHaveAttribute("alt", "夜明けの山");
         await details.click();
       }
       await expect(viewer.locator("[aria-busy=true]")).toHaveCount(0);
+      await expect(canvas).toHaveCount(0);
+      expect(thumbs).toBe(1);
       await page.keyboard.press("Escape");
     }
     expect(reads).toBe(3);

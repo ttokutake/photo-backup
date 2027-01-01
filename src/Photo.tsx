@@ -1,11 +1,19 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { photoLimit } from "../shared/media";
+import {
+  type Cached,
+  countLimit,
+  lifetime,
+  lookup,
+  prune,
+  save,
+} from "./photoStore";
 
-type Cached = { tag: string; blob: Blob };
 const recent = new Map<string, Cached>();
 let scope = "";
 
-export function clearPhotos() {
+export function clearPhotos(keepDisk = false) {
+  if (!keepDisk) prune("");
   recent.clear();
   scope = "";
 }
@@ -16,7 +24,10 @@ export function photoScope(
   generation: string,
 ) {
   const next = JSON.stringify([member, catalog, generation]);
-  if (scope !== next) recent.clear();
+  if (scope !== next) {
+    recent.clear();
+    prune(catalog && generation ? next : "");
+  }
   scope = next;
 }
 
@@ -26,7 +37,7 @@ function remember(path: string, entry: Cached) {
   let bytes = entry.blob.size;
   for (const photo of recent.values()) bytes += photo.blob.size;
   for (const [key, photo] of recent) {
-    if (recent.size < 10 && bytes <= photoLimit) break;
+    if (recent.size < countLimit && bytes <= photoLimit) break;
     recent.delete(key);
     bytes -= photo.blob.size;
   }
@@ -35,6 +46,7 @@ function remember(path: string, entry: Cached) {
 
 export function Photo({
   path,
+  thumbnail,
   title,
   member,
   catalog,
@@ -42,6 +54,7 @@ export function Photo({
   failed,
 }: {
   path: string;
+  thumbnail?: string;
   title: string;
   member: string;
   catalog?: string;
@@ -49,6 +62,22 @@ export function Photo({
   failed: () => void;
 }) {
   const [ready, setReady] = useState(false);
+  const preview = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const canvas = preview.current;
+    if (!canvas || !thumbnail) return;
+    const image = document.querySelector<HTMLImageElement>(
+      `[data-id] img[src="${CSS.escape(thumbnail)}"]`,
+    );
+    if (!image?.complete || !image.naturalWidth) return;
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d");
+    if (context) {
+      context.drawImage(image, 0, 0);
+      canvas.hidden = false;
+    }
+  }, [thumbnail]);
   const img = useRef<HTMLImageElement>(null);
   useLayoutEffect(() => {
     if (!catalog || !generation) {
@@ -61,7 +90,10 @@ export function Photo({
     const signal = controller.signal;
     let url: string | undefined;
     async function load() {
-      const cached = recent.get(path);
+      const session = JSON.stringify([member, catalogId, generation]);
+      const entry = recent.get(path) ?? (await lookup(session, path));
+      if (signal.aborted || document.hidden) return;
+      const cached = entry && entry.until > Date.now() ? entry : undefined;
       const headers = new Headers({
         "X-Photo-Member": member,
         "X-Photo-Catalog-Id": catalogId,
@@ -85,8 +117,18 @@ export function Photo({
         blob = await response.blob();
       } else throw Error();
       if (signal.aborted || document.hidden || !img.current) return;
-      if (tag) remember(path, { blob, tag });
-      else recent.delete(path);
+      if (tag && blob.size <= photoLimit) {
+        const next = {
+          blob,
+          tag,
+          until:
+            response.status === 204 && cached
+              ? cached.until
+              : Date.now() + lifetime,
+        };
+        remember(path, next);
+        void save(session, path, next, response.status === 204);
+      } else clearPhotos();
       url = URL.createObjectURL(blob);
       img.current.src = url;
     }
@@ -103,14 +145,19 @@ export function Photo({
   }, [path, member, catalog, generation, failed]);
   return (
     <>
-      {!ready && <span aria-busy="true">読み込み中…</span>}
+      {!ready && (
+        <div className="pendingPhoto">
+          {thumbnail && <canvas ref={preview} hidden />}
+          <span aria-busy="true">読み込み中…</span>
+        </div>
+      )}
       <img
         ref={img}
         hidden={!ready}
         alt={ready ? title : ""}
         onLoad={() => setReady(true)}
         onError={() => {
-          recent.delete(path);
+          clearPhotos();
           failed();
         }}
       />
