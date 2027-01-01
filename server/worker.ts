@@ -131,9 +131,21 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
     url.pathname,
   );
   if (!match) return reply(404);
+  const viewerPhoto =
+    match[2] === "original" &&
+    generation !== null &&
+    !request.headers.has("Range");
+  if (
+    viewerPhoto &&
+    (!generation ||
+      request.headers.get("X-Photo-Member") !== slot ||
+      request.headers.get("X-Photo-Catalog-Id") !== stub.id.toString())
+  )
+    return reply(403);
+  if (viewerPhoto) headersIn.set("X-Photo-Generation", generation);
   const metadata = await query();
   if (!metadata.ok) return reply(metadata.status);
-  const item: Entry = await metadata.json();
+  const item: Entry & { digest?: string } = await metadata.json();
   const thumb = match[2] === "thumb";
   const size = thumb ? item.thumbnailBytes : item.bytes;
   if (!size) return reply(404);
@@ -190,6 +202,32 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
       return new Response(null, { status: 304, headers: cache });
     headers.set("ETag", etag);
     headers.set("Cache-Control", revalidate);
+  }
+  // 原本の端末 HTTP キャッシュは使わない。毎回、現在の権限を照合してから版を判定する。
+  const revision = item.identity ?? (local ? item.digest : undefined);
+  if (
+    viewerPhoto &&
+    item.kind === "photo" &&
+    item.id === match[1] &&
+    revision
+  ) {
+    const etag =
+      '"' +
+      (await digest([
+        "photo-v1",
+        stub.id.toString(),
+        slot,
+        subject,
+        generation,
+        item.id,
+        revision,
+        mime,
+        String(size),
+      ])) +
+      '"';
+    if (request.headers.get("If-None-Match") === etag)
+      return new Response(null, { status: 304, headers: { ETag: etag } });
+    headers.set("ETag", etag);
   }
   const title = item.title;
   const safeName =

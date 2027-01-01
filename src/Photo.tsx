@@ -1,0 +1,113 @@
+import { useLayoutEffect, useRef } from "react";
+import { photoLimit } from "../shared/media";
+
+type Cached = { tag: string; blob: Blob };
+const recent = new Map<string, Cached>();
+let scope = "";
+
+export function clearPhotos() {
+  recent.clear();
+  scope = "";
+}
+
+export function photoScope(
+  member: string,
+  catalog: string | undefined,
+  generation: string,
+) {
+  const next = JSON.stringify([member, catalog, generation]);
+  if (scope !== next) recent.clear();
+  scope = next;
+}
+
+function remember(path: string, entry: Cached) {
+  recent.delete(path);
+  if (entry.blob.size > photoLimit) return;
+  let bytes = entry.blob.size;
+  for (const photo of recent.values()) bytes += photo.blob.size;
+  for (const [key, photo] of recent) {
+    if (recent.size < 10 && bytes <= photoLimit) break;
+    recent.delete(key);
+    bytes -= photo.blob.size;
+  }
+  recent.set(path, entry);
+}
+
+export function Photo({
+  path,
+  title,
+  member,
+  catalog,
+  generation,
+  failed,
+}: {
+  path: string;
+  title: string;
+  member: string;
+  catalog?: string;
+  generation: string;
+  failed: () => void;
+}) {
+  const img = useRef<HTMLImageElement>(null);
+  useLayoutEffect(() => {
+    if (!catalog || !generation) {
+      // WebKit が同じページ内の画像を無通信で再利用しないよう、直接表示にも毎回固有の URL を使う。
+      if (img.current) img.current.src = `${path}?view=${crypto.randomUUID()}`;
+      return;
+    }
+    const catalogId = catalog;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    let url: string | undefined;
+    async function load() {
+      const cached = recent.get(path);
+      const headers = new Headers({
+        "X-Photo-Member": member,
+        "X-Photo-Catalog-Id": catalogId,
+        "X-Photo-Generation": generation,
+      });
+      if (cached) headers.set("If-None-Match", cached.tag);
+      const response = await fetch(path, {
+        headers,
+        signal,
+        redirect: "error",
+        cache: "no-store",
+      });
+      const tag = response.headers.get("ETag");
+      let blob: Blob;
+      if (response.status === 304 && cached && tag === cached.tag) {
+        blob = cached.blob;
+      } else if (
+        response.status === 200 &&
+        response.headers.get("Content-Type")?.startsWith("image/")
+      ) {
+        blob = await response.blob();
+      } else throw Error();
+      if (signal.aborted || document.hidden || !img.current) return;
+      if (tag) remember(path, { blob, tag });
+      else recent.delete(path);
+      url = URL.createObjectURL(blob);
+      img.current.src = url;
+    }
+    load().catch(() => {
+      if (!signal.aborted) {
+        clearPhotos();
+        failed();
+      }
+    });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [path, member, catalog, generation, failed]);
+  return (
+    <img
+      ref={img}
+      alt={title}
+      onError={() => {
+        recent.delete(path);
+        failed();
+      }}
+    />
+  );
+}

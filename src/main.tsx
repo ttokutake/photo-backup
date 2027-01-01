@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { type Media, shareBatchSize } from "../shared/media";
 import { Backup } from "./BackupPanel";
 import { Icon } from "./Icon";
+import { clearPhotos, Photo, photoScope } from "./Photo";
 import "./style.css";
 
 type Preview = { group: Media[]; index: number; restored?: boolean };
@@ -49,11 +50,15 @@ function Viewer({
   index,
   restored,
   remember,
+  catalog,
+  generation,
   member,
   remove,
   update,
   close,
 }: Preview & {
+  catalog?: string;
+  generation: string;
   remember: (id: string) => void;
   member: string;
   remove: (items: Media[]) => void;
@@ -102,7 +107,7 @@ function Viewer({
     setFailed("");
     move(i);
   }
-  const error = () => setFailed(item.id);
+  const error = useCallback(() => setFailed(item.id), [item.id]);
   return (
     <dialog
       id="preview"
@@ -184,11 +189,14 @@ function Viewer({
             onError={error}
           />
         ) : (
-          <img
+          <Photo
             key={item.id}
-            src={`${path}original`}
-            alt={item.title}
-            onError={error}
+            path={`${path}original`}
+            title={item.title}
+            member={member}
+            catalog={item.direct ? undefined : catalog}
+            generation={generation}
+            failed={error}
           />
         )}
       </div>
@@ -441,7 +449,10 @@ function App() {
     };
   }, []);
   const clear = useCallback((preserve = false) => {
-    if (!preserve) bookmark.current = null;
+    if (!preserve) {
+      bookmark.current = null;
+      clearPhotos();
+    }
     pending.current?.abort();
     operation.current?.close();
     setActivity("");
@@ -559,6 +570,7 @@ function App() {
           if (index >= 0) show({ group, index, restored: true });
         }
         bookmark.current = null;
+        photoScope(member, catalogId, generation);
         setPage({
           period,
           catalogId,
@@ -710,6 +722,7 @@ function App() {
       )
     )
       return;
+    clearPhotos();
     show(undefined);
     choose(undefined);
     if (backup.current.state.started) backup.current.clear();
@@ -959,6 +972,8 @@ function App() {
       {preview && page && (
         <Viewer
           {...preview}
+          catalog={page.catalogId}
+          generation={page.generation}
           remember={(id) => {
             if (page.catalogId && page.generation)
               bookmark.current = {
