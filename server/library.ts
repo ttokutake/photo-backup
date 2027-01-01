@@ -1,4 +1,4 @@
-import type { Media } from "../shared/media";
+import { type Media, photoLimit } from "../shared/media";
 
 export type Entry = Omit<Media, "shared" | "mine" | "preview"> & {
   identity?: string;
@@ -18,6 +18,7 @@ export function describeMedia(
     captured,
     recipient,
     owner,
+    bytes,
     thumbnailBytes,
     thumbnailVersion,
   }: Entry,
@@ -31,6 +32,7 @@ export function describeMedia(
     captured,
     shared: !!recipient,
     mine: viewer === owner,
+    direct: kind === "photo" && bytes > photoLimit ? true : undefined,
     preview: thumbnailBytes > 0,
     thumbnailVersion,
   };
