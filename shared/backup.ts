@@ -1,3 +1,4 @@
+export const uploadSlots = 3;
 export const block = 8 * 1024 * 1024;
 export const maxFile = 15_000_000_000;
 export const maxThumb = 128 * 1024;

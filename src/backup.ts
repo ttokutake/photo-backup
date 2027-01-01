@@ -5,6 +5,7 @@ import {
   formats,
   maxThumb,
   type Receipt,
+  uploadSlots,
 } from "../shared/backup";
 import { capture } from "./capture";
 import { type Checkpoint, forget } from "./checkpoint";
@@ -329,7 +330,7 @@ export async function runBackup(
       current,
       stage,
     });
-  // 1 区間で収まる写真のみ 2 枚まで。大きい原本と動画は単独で送る。
+  // 1 区間で収まる写真のみ並行して送る。大きい原本と動画は単独で送る。
   const small = (c: Candidate) =>
     c.type.startsWith("image/") && c.file.size <= block;
 
@@ -355,7 +356,7 @@ export async function runBackup(
     `${initial + i + 1}件目 ・ ${chosen[i].file.name}`;
   function refresh() {
     if (signal.aborted) return;
-    // 先に始めた項目を優先し、2 枚の通知が交互に点滅するのを防ぐ。
+    // 先に始めた項目を優先し、複数の通知が交互に点滅するのを防ぐ。
     const focus = stages.entries().next().value;
     if (focus) {
       current = label(focus[0]);
@@ -460,7 +461,7 @@ export async function runBackup(
   while (!stopped && next < chosen.length) {
     if (!small(chosen[next])) await transfer(next++);
     else {
-      await Promise.all([photos(), photos()]);
+      await Promise.all(Array.from({ length: uploadSlots }, photos));
       for (const index of deferred) {
         if (stopped) break;
         await transfer(index);
