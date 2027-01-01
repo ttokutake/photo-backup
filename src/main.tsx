@@ -136,6 +136,7 @@ function Viewer({
         <button
           type="button"
           aria-label="詳細"
+          aria-controls={details ? "metadata" : undefined}
           aria-expanded={details}
           onClick={() => info(!details)}
         >
@@ -200,19 +201,18 @@ function Viewer({
           />
         )}
       </div>
+      {details && (
+        // biome-ignore lint/a11y/noNoninteractiveTabindex: 横向きなどで収まらない詳細をキーボードでもスクロールできるようにする。
+        <aside id="metadata" aria-label="詳細" tabIndex={0}>
+          <h2 id="title">{item.title}</h2>
+          <p>
+            {item.captured ? `撮影 ${detailDate(item.captured)}` : "撮影日不明"}
+            <br />
+            保存日 {detailDate(item.date)}
+          </p>
+        </aside>
+      )}
       <div id="viewerActions">
-        {details && (
-          <div id="metadata">
-            <h2 id="title">{item.title}</h2>
-            <p>
-              {item.captured
-                ? `撮影 ${detailDate(item.captured)}`
-                : "撮影日不明"}
-              <br />
-              保存日 {detailDate(item.date)}
-            </p>
-          </div>
-        )}
         {sharing?.id === item.id && sharing.failed && (
           <p role="alert">共有状態を確認できません。再読み込みしてください。</p>
         )}

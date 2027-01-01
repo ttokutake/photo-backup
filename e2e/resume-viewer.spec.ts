@@ -20,6 +20,8 @@ test("別アプリから戻ると本人確認後にスワイプ先の写真だ�
   await expect
     .poll(() => photo.evaluate((img: HTMLImageElement) => img.naturalWidth))
     .toBeGreaterThan(0);
+  await page.getByRole("button", { name: "詳細" }).click();
+  await expect(page.locator("#metadata")).toBeVisible();
   expect(await visibility(page, true)).toBe(0);
   const requests: string[] = [];
   page.on("request", (req) => {
@@ -43,6 +45,7 @@ test("別アプリから戻ると本人確認後にスワイプ先の写真だ�
     .toBeGreaterThan(0);
   const original = "/api/media/dawn/original";
   await expect(photo).toHaveAttribute("src", /^blob:/);
+  await expect(page.locator("#metadata")).toHaveCount(0);
   const hit = await restored;
   expect(hit.status()).toBe(204);
   expect(hit.headers()["x-mock-reads"]).toBe("0");
