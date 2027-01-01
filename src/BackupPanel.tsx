@@ -575,10 +575,10 @@ export class Backup extends Component<Props, State> {
     const queue = candidates.map((c) => ({ ...c }));
     this.recover = false;
     this.run = { controller, queue };
-    this.setState({ checkpoint: undefined });
     this.addition.current?.close();
-    this.setState({ running: true, started: true, resume: false }, () =>
-      this.dock.current?.focus({ preventScroll: true }),
+    this.setState(
+      { checkpoint: undefined, running: true, started: true, resume: false },
+      () => this.dock.current?.focus({ preventScroll: true }),
     );
     const stopped = await runBackup(
       queue,
@@ -779,45 +779,7 @@ export class Backup extends Component<Props, State> {
                 閉じる
               </button>
             </div>
-            <input type="file" id="resumeFile" hidden ref={this.resumeFile} />
-            {checkpoint && (
-              <section id="resumeRecord">
-                <strong>
-                  前回の続き ・ {checkpoint.processed} / {checkpoint.total}
-                  件処理済み
-                </strong>
-                <p>
-                  {checkpoint.name} ・ 前回確認 {size(checkpoint.confirmed)} /{" "}
-                  {size(checkpoint.bytes)}
-                </p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => this.choose(this.resumeFile.current)}
-                >
-                  この原本を選び直す
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    forget();
-                    this.setState({ checkpoint: undefined, scanning: "" });
-                  }}
-                >
-                  記録を消す
-                </button>
-                {!!checkpoint.upcoming.length && (
-                  <details>
-                    <summary>ほかの未処理分は下からまとめて選択</summary>
-                    <p>{checkpoint.upcoming.join("、")}</p>
-                    {checkpoint.total - checkpoint.processed > 9 &&
-                      "ほか…"}{" "}
-                  </details>
-                )}
-              </section>
-            )}
-            {!checkpoint && !panel && !scanning && (
+            {!panel && !scanning && (
               <p>
                 端末で写真やフォルダを選んでください。選んだ中から、まだ保存していないものだけをバックアップします。
               </p>
@@ -862,6 +824,44 @@ export class Backup extends Component<Props, State> {
                 フォルダから一括追加
               </button>
             </div>
+            <input type="file" id="resumeFile" hidden ref={this.resumeFile} />
+            {checkpoint && (
+              <section id="resumeRecord">
+                <strong>
+                  前回の続き ・ {checkpoint.processed} / {checkpoint.total}
+                  件処理済み
+                </strong>
+                <p>
+                  {checkpoint.name} ・ 前回確認 {size(checkpoint.confirmed)} /{" "}
+                  {size(checkpoint.bytes)}
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => this.choose(this.resumeFile.current)}
+                >
+                  この原本を選び直す
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    forget();
+                    this.setState({ checkpoint: undefined, scanning: "" });
+                  }}
+                >
+                  記録を消す
+                </button>
+                {!!checkpoint.upcoming.length && (
+                  <details>
+                    <summary>ほかの未処理分（先頭8件まで）</summary>
+                    <p>{checkpoint.upcoming.join("、")}</p>
+                    {checkpoint.total - checkpoint.processed > 9 &&
+                      "ほか…"}{" "}
+                  </details>
+                )}
+              </section>
+            )}
             <p id="scanning" hidden={!scanning} aria-live="polite">
               {scanning}
             </p>
