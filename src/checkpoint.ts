@@ -1,4 +1,5 @@
 import { hash } from "../shared/backup";
+import { secret } from "./deviceKey";
 
 // 一つの端末で最後に開始した処理だけ。目録 ID・本人登録を平文で保存しない。
 const key = "photo-backup:resume:1";
@@ -15,16 +16,6 @@ export type Checkpoint = {
 };
 export async function digest(hashes: string[]) {
   return hash(new TextEncoder().encode(hashes.join("")).buffer);
-}
-async function secret(session: string) {
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(session),
-  );
-  return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, [
-    "encrypt",
-    "decrypt",
-  ]);
 }
 export function forget() {
   try {
