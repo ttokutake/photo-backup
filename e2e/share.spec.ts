@@ -49,11 +49,16 @@ test("選択した自分の未共有の写真と動画だけを1回で共有す�
     .getByRole("button", { name: "共有する" })
     .click();
   expect((await sent).postDataJSON().sort()).toEqual(["dawn", "dune"]);
-  await expect(page.getByText("2件を相手に共有しました。")).toBeVisible();
+  const toast = page.locator("#library > .toast");
+  await expect(toast).toHaveText("2件を相手に共有しました。");
+  await expect(toast).toHaveRole("status");
+  await expect(toast).toBeInViewport({ ratio: 1 });
+  await expect(toast).toHaveCSS("pointer-events", "none");
   await expect(page.locator("#selection")).toBeHidden();
   for (const tile of [dawn, dune])
     await expect(tile).toHaveAttribute("aria-label", /共有中/);
   await dawn.press("Shift+Enter");
+  await expect(toast).toBeEmpty();
   await dune.tap();
   await expect(share).toBeDisabled();
   expect(calls).toEqual(["/api/shares"]);
@@ -178,6 +183,7 @@ test("48件ずつ送り、途中で拒否されたら後続も再送も行わな
     .getByRole("button", { name: "共有する" })
     .click();
   await expect(page.getByText(/48 \/ 97件の共有/)).toBeVisible();
+  await expect(page.locator(".toast")).toBeEmpty();
   await expect(tiles).toHaveCount(3);
   expect(lists).toBe(2);
   expect(sizes).toEqual([48, 48]);

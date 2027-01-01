@@ -59,6 +59,29 @@ function detailDate(value: string) {
   );
   return `${year.padStart(4, "0")}-${month}-${day} ${hour}:${minute}:${second}`;
 }
+// 一覧とモーダル内にそれぞれ読み上げ領域を置き、フォーカスは移さない。
+function useToast() {
+  const [text, notify] = useState("");
+  useLayoutEffect(() => {
+    if (!text) return;
+    const dismiss = () => notify("");
+    const timer = window.setTimeout(dismiss, 5000);
+    document.addEventListener("pointerdown", dismiss, true);
+    document.addEventListener("keydown", dismiss, true);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("pointerdown", dismiss, true);
+      document.removeEventListener("keydown", dismiss, true);
+    };
+  }, [text]);
+  return [
+    <div key="toast" className="toast" role="status" aria-atomic="true">
+      {text}
+    </div>,
+    notify,
+  ] as const;
+}
+
 function Viewer({
   group,
   index,
@@ -85,6 +108,7 @@ function Viewer({
   const item = group[position];
   const [details, info] = useState(!!showDetails);
   const touch = useRef<{ x: number; y: number } | null>(null);
+  const [toast, notify] = useToast();
   const [sharing, setSharing] = useState<{ id: string; failed: boolean }>();
   const [failed, setFailed] = useState("");
 
@@ -112,6 +136,8 @@ function Viewer({
       if (result.status !== 204) throw Error();
       update({ ...item, shared: !item.shared });
       setSharing(undefined);
+      if (dialog.current?.getAttribute("data-item") === item.id)
+        notify(item.shared ? "共有を解除しました。" : "相手に共有しました。");
     } catch {
       setSharing({ id: item.id, failed: true });
     }
@@ -126,6 +152,7 @@ function Viewer({
   return (
     <dialog
       id="preview"
+      data-item={item.id}
       ref={dialog}
       aria-label={item.title}
       onClose={close}
@@ -227,6 +254,7 @@ function Viewer({
           </p>
         </aside>
       )}
+      {toast}
       <div id="viewerActions">
         {sharing?.id === item.id && sharing.failed && (
           <p role="alert">共有状態を確認できません。再読み込みしてください。</p>
@@ -446,6 +474,7 @@ function App() {
   const [saved, setSaved] = useState(false);
   const operation = useRef<HTMLDialogElement>(null);
   const [activity, setActivity] = useState("");
+  const [toast, notify] = useToast();
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState(0);
   const [chosen, choose] = useState<Set<string>>();
@@ -497,27 +526,31 @@ function App() {
       document.removeEventListener("visibilitychange", cancel);
     };
   }, []);
-  const clear = useCallback((preserve = false) => {
-    if (!preserve) {
-      if (bookmark.current) requestedPeriod.current = "";
-      bookmark.current = null;
-      viewer.current = undefined;
-      restore.current = null;
-      clearPhotos();
-    }
-    pending.current?.abort();
-    operation.current?.close();
-    setActivity("");
-    setMessage("");
-    backup.current?.clear(preserve);
-    setSaved(false);
-    setPage(undefined);
-    choose(undefined);
-    setFilter(0);
-    show(undefined);
-    setError(false);
-    setLoading(true);
-  }, []);
+  const clear = useCallback(
+    (preserve = false) => {
+      if (!preserve) {
+        if (bookmark.current) requestedPeriod.current = "";
+        bookmark.current = null;
+        viewer.current = undefined;
+        restore.current = null;
+        clearPhotos();
+      }
+      pending.current?.abort();
+      operation.current?.close();
+      setActivity("");
+      setMessage("");
+      notify("");
+      backup.current?.clear(preserve);
+      setSaved(false);
+      setPage(undefined);
+      choose(undefined);
+      setFilter(0);
+      show(undefined);
+      setError(false);
+      setLoading(true);
+    },
+    [notify],
+  );
   const load = useCallback(
     async ({
       previous,
@@ -790,7 +823,7 @@ function App() {
           ids.has(item.id) ? { ...item, shared: true } : item,
         ),
       });
-      setMessage(`${done}件を相手に共有しました。`);
+      notify(`${done}件を相手に共有しました。`);
     } catch {
       if (signal.aborted) return;
       setMessage(
@@ -872,7 +905,9 @@ function App() {
     if (signal.aborted) return;
     operation.current?.close();
     setActivity("");
-    setMessage(`${done} / ${targets.length}件の削除を確認しました。${error}`);
+    if (error)
+      setMessage(`${done} / ${targets.length}件の削除を確認しました。${error}`);
+    else notify(`${done}件を削除しました。`);
     if (error || saved || (page.cursor && targets.length === page.items.length))
       void load({ replace: page });
     else {
@@ -898,6 +933,10 @@ function App() {
       member={page?.member ?? ""}
       local={page?.local ?? false}
       refresh={refresh}
+      onReset={() => {
+        refresh();
+        if (!document.hidden) notify("試用目録を初期化しました。");
+      }}
       onSaved={() => setSaved(true)}
     >
       <dialog
@@ -907,6 +946,7 @@ function App() {
       >
         <p role="status">{activity}</p>
       </dialog>
+      {toast}
       {message && <p role="status">{message}</p>}
       <div className="toolbar" id="selection" hidden={!chosen}>
         <output>{chosen?.size ?? 0}件選択中</output>
