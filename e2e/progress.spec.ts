@@ -57,11 +57,18 @@ test("Wi-Fi only fails closed without type support and normal mode still works",
   expect(writes).toBe(0);
   await page.locator("#dismiss").click();
   await page.locator("#openSettings").click();
-  page.once("dialog", (dialog) => dialog.dismiss());
   await page.locator("#wifi").click();
+  await expect(
+    page.getByRole("alertdialog").getByText("キャンセル"),
+  ).toBeFocused();
+  await page.getByRole("alertdialog").getByText("キャンセル").click();
+  await expect(page.getByRole("alertdialog")).toBeHidden();
   await expect(page.locator("#wifi")).toBeChecked();
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.locator("#wifi").uncheck();
+  await page.locator("#wifi").click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "解除する" })
+    .click();
   await page.locator("#settings form button").click();
   await page.locator("#pick").click();
   await page.locator("#begin").click();
@@ -564,8 +571,11 @@ test("stored Wi-Fi setting and a restriction from another tab both block cellula
   await expect(page.locator("#begin")).toBeDisabled();
   await page.locator("#dismiss").click();
   await page.locator("#openSettings").click();
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.locator("#wifi").uncheck();
+  await page.locator("#wifi").click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "解除する" })
+    .click();
   await page.locator("#settings form button").click();
   await page.locator("#pick").click();
   await expect(page.locator("#begin")).toBeEnabled();
@@ -702,4 +712,31 @@ test("新規保存後も選択とスクロールを保ち、先頭で一度だ�
   expect(await image?.evaluate((el) => el.isConnected)).toBe(true);
   await page.locator("#transferAction").click();
   expect(lists).toBe(2);
+});
+test("転送中の削除は案内だけを表示し、確認中に画面を離れると取り消す", async ({
+  page,
+}) => {
+  await setup(page);
+  let deletes = 0;
+  page.on("request", (r) => {
+    if (r.method() === "DELETE") deletes++;
+  });
+  const release = await holdReceipt(page);
+  await page.locator("[data-id=dawn]").press("Shift+Enter");
+  const remove = page.locator("#selection .remove");
+  const question = page.getByRole("alertdialog");
+  await remove.click();
+  await expect(question).toHaveAccessibleName("今は削除できません");
+  await expect(question.getByRole("button")).toHaveCount(1);
+  await question.getByText("閉じる").click();
+  release();
+  await expect(page.locator("#stage")).toHaveText("処理完了 100%");
+  await remove.click();
+  await expect(question.getByText("削除する")).toBeVisible();
+  await visibility(page, true);
+  await expect(question).toBeHidden();
+  await visibility(page, false);
+  await expect(page.locator("[data-id=dawn]")).toBeVisible();
+  await expect(question).toBeHidden();
+  expect(deletes).toBe(0);
 });

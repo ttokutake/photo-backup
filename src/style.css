@@ -236,6 +236,30 @@
     max-height: 92dvh;
     background: white;
   }
+  #question {
+    width: min(92%, 384px);
+    padding: 24px;
+  }
+  #question p {
+    color: var(--muted);
+    line-height: 1.65;
+    font-size: 15px;
+    margin: 12px 0 20px;
+  }
+  #question div {
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #question .approve {
+    background: var(--rose);
+    color: white;
+  }
+  #question .destructive {
+    background: #a22640;
+    color: white;
+  }
   dialog::backdrop {
     background: #24142170;
   }

@@ -83,12 +83,13 @@ export class Household extends DurableObject<Bindings> {
       const reset = this.sql.exec(
         `INSERT INTO catalog_reset(confirmation)
          SELECT 'RESET PHOTO BACKUP' FROM identities
-         WHERE slot=? AND subject=?
+         WHERE slot=? AND subject=? AND stamp=coalesce(?, stamp)
            AND NOT EXISTS (SELECT 1 FROM identities WHERE slot<>?)
            AND NOT EXISTS (SELECT 1 FROM media WHERE owner<>? OR pending='deleting')
          RETURNING 1`,
         owner,
         subject,
+        req.headers.get("X-Photo-Generation"),
         owner,
         owner,
       );

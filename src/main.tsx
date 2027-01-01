@@ -649,10 +649,15 @@ function App() {
       !shareable.length
     )
       return;
+    const request = pending.current;
     if (
-      !window.confirm(
-        `自分の未共有の写真・動画 ${shareable.length}件を相手に共有しますか？`,
-      )
+      !(await backup.current?.ask({
+        title: "パートナーに共有",
+        action: "共有する",
+        message: `自分の未共有の写真・動画 ${shareable.length}件を相手に共有しますか？`,
+      })) ||
+      pending.current !== request ||
+      operation.current?.open
     )
       return;
     const controller = new AbortController();
@@ -713,13 +718,23 @@ function App() {
     )
       return;
     if (loading || !backup.current?.canRemove()) {
-      window.alert("読み込みやバックアップを終了してから削除してください。");
+      void backup.current?.ask({
+        title: "今は削除できません",
+        message: "読み込みやバックアップを終了してから削除してください。",
+      });
       return;
     }
+    const request = pending.current;
     if (
-      !window.confirm(
-        `Photo Backup から自分の写真・動画 ${targets.length}件を完全に削除しますか？共有も解除され、元に戻せません。端末や Google フォトの原本は残ります。`,
-      )
+      !(await backup.current.ask({
+        title: "完全に削除しますか？",
+        action: "削除する",
+        danger: true,
+        message: `Photo Backup から自分の写真・動画 ${targets.length}件を完全に削除しますか？共有も解除され、元に戻せません。端末や Google フォトの原本は残ります。`,
+      })) ||
+      pending.current !== request ||
+      operation.current?.open ||
+      !backup.current.canRemove()
     )
       return;
     clearPhotos();
@@ -739,7 +754,10 @@ function App() {
         setActivity(`削除中 ${done + 1} / ${targets.length}件`);
         const response = await fetch(`/api/media/${item.id}`, {
           method: "DELETE",
-          headers: { "X-Photo-Member": page.member },
+          headers: {
+            "X-Photo-Member": page.member,
+            "X-Photo-Generation": page.generation,
+          },
           redirect: "error",
           signal,
         });

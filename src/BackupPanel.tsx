@@ -107,6 +107,12 @@ function empty() {
   };
 }
 type State = ReturnType<typeof empty> & {
+  question?: {
+    title: string;
+    message: string;
+    action?: string;
+    danger?: boolean;
+  };
   resetNotice: string;
   resetting: boolean;
   checkOnClose: boolean;
@@ -127,6 +133,25 @@ export class Backup extends Component<Props, State> {
     temporary: false,
     ...connection(false),
   };
+  private promptBox = createRef<HTMLDialogElement>();
+  private decision?: PromiseWithResolvers<boolean>;
+  ask(question: NonNullable<State["question"]>) {
+    if (this.decision || document.hidden || !this.props.member) return false;
+    const decision = Promise.withResolvers<boolean>();
+    this.decision = decision;
+    this.setState({ question }, () => {
+      if (this.decision === decision) this.promptBox.current?.showModal();
+    });
+    return decision.promise;
+  }
+  private answer(accepted = false) {
+    if (!this.decision) return;
+    const decision = this.decision;
+    this.decision = undefined;
+    this.promptBox.current?.close();
+    this.setState({ question: undefined });
+    decision.resolve(accepted && !document.hidden);
+  }
   private addition = createRef<HTMLDialogElement>();
   private settings = createRef<HTMLDialogElement>();
   private dock = createRef<HTMLButtonElement>();
@@ -172,6 +197,7 @@ export class Backup extends Component<Props, State> {
     network()?.addEventListener("change", this.checkConnection);
   }
   componentWillUnmount() {
+    this.decision?.resolve(false);
     for (const input of [this.files.current, this.directory.current]) {
       input?.removeEventListener("change", this.fileChange);
       input?.removeEventListener("cancel", this.cancel);
@@ -219,6 +245,7 @@ export class Backup extends Component<Props, State> {
     });
   }
   clear(preserve = false) {
+    this.answer();
     this.addition.current?.close();
     this.settings.current?.close();
     if (preserve) {
@@ -247,22 +274,31 @@ export class Backup extends Component<Props, State> {
     );
   }
   private resetTrial = async () => {
-    const { member, refresh } = this.props;
+    const { member, refresh, generation } = this.props;
     if (
       !member ||
       this.state.started ||
       this.run ||
       this.state.resetting ||
-      !window.confirm(
-        "試用目録の保存記録・予約・使用量・共有・本人登録をすべて消します。保存先の原本は残りますが、アプリからは開けなくなります。他の端末での操作を止めてから初期化してください。",
-      )
+      !generation ||
+      !(await this.ask({
+        title: "試用データを初期化しますか？",
+        action: "初期化する",
+        danger: true,
+        message:
+          "試用目録の保存記録・予約・使用量・共有・本人登録をすべて消します。保存先の原本は残りますが、アプリからは開けなくなります。他の端末での操作を止めてから初期化してください。",
+      })) ||
+      !this.settings.current?.open ||
+      this.state.started ||
+      !this.canRemove() ||
+      this.state.checkOnClose
     )
       return;
     this.setState({ resetting: true, resetNotice: "" });
     try {
       const response = await fetch("/api/trial-reset", {
         method: "POST",
-        headers: { "X-Photo-Member": member },
+        headers: { "X-Photo-Member": member, "X-Photo-Generation": generation },
         redirect: "error",
       });
       if (response.status === 409) {
@@ -306,12 +342,17 @@ export class Backup extends Component<Props, State> {
     )
       this.setState(status);
   };
-  private setWifi = (wifi: boolean) => {
+  private setWifi = async (wifi: boolean) => {
     if (
       !wifi &&
-      !window.confirm(
-        "Wi-Fi 制限を解除するとモバイル通信料がかかる場合があります。この端末で制限を解除しますか？",
-      )
+      (!(await this.ask({
+        title: "Wi-Fi 制限を解除しますか？",
+        action: "解除する",
+        message:
+          "Wi-Fi 制限を解除するとモバイル通信料がかかる場合があります。この端末だけに適用します。",
+      })) ||
+        !this.settings.current?.open ||
+        !!this.run)
     )
       return;
     try {
@@ -527,6 +568,36 @@ export class Backup extends Component<Props, State> {
     const processed = progress ? progress.saved + progress.duplicates : 0;
     return (
       <>
+        <dialog
+          id="question"
+          role="alertdialog"
+          aria-labelledby="questionTitle"
+          aria-describedby="questionText"
+          ref={this.promptBox}
+          onCancel={(event) => {
+            event.preventDefault();
+            this.answer();
+          }}
+        >
+          <h2 id="questionTitle">{this.state.question?.title}</h2>
+          <p id="questionText">{this.state.question?.message}</p>
+          <div>
+            <button type="button" onClick={() => this.answer()}>
+              {this.state.question?.action ? "キャンセル" : "閉じる"}
+            </button>
+            {this.state.question?.action && (
+              <button
+                type="button"
+                className={
+                  this.state.question.danger ? "destructive" : "approve"
+                }
+                onClick={() => this.answer(true)}
+              >
+                {this.state.question.action}
+              </button>
+            )}
+          </div>
+        </dialog>
         <header>
           <svg
             width="30"
