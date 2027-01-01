@@ -36,23 +36,34 @@ test("同じ内容の別名だけを待たせ、独立した3枚目を先に保�
   const ids: string[] = [];
   const posts: string[] = [];
   const statuses: number[] = [];
-  let hold = "";
   page.on("response", (r) => {
     if (r.url().includes("/api/uploads")) statuses.push(r.status());
   });
-  await page.route("**/api/uploads", async (route) => {
-    const { title } = route.request().postDataJSON();
-    posts.push(title);
-    const response = await route.fetch();
-    if (title !== "c.jpg") hold = (await response.json()).id;
-    await route.fulfill({ response });
+  page.on("request", (request) => {
+    if (request.url().endsWith("/api/uploads"))
+      posts.push(request.postDataJSON().title);
+    if (request.url().endsWith("/0"))
+      ids.push(request.url().split("/").at(-2) as string);
   });
-  await page.route("**/api/uploads/*/0", async (route) => {
-    const id = route.request().url().split("/").at(-2) as string;
-    ids.push(id);
-    const response = await route.fetch();
-    if (id === hold) await release.promise;
-    await route.fulfill({ response });
+  // File.slice の本文はブラウザー自身に送らせ、受領後の応答だけを保留する。
+  await page.exposeFunction("holdReceipt", () => release.promise);
+  await page.evaluate(() => {
+    const send = window.fetch;
+    let hold = "";
+    window.fetch = async (url, options) => {
+      const response = await send(url, options);
+      if (
+        String(url) === "/api/uploads" &&
+        JSON.parse(String(options?.body)).title !== "c.jpg"
+      )
+        hold = (await response.clone().json()).id;
+      if (String(url) === `/api/uploads/${hold}/0`)
+        await (
+          window as Window &
+            typeof globalThis & { holdReceipt: () => Promise<void> }
+        ).holdReceipt();
+      return response;
+    };
   });
   await select(page, folder);
   expect(posts).toHaveLength(0);
