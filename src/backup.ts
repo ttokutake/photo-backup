@@ -9,6 +9,7 @@ import {
 } from "../shared/backup";
 import { capture } from "./capture";
 import { type Checkpoint, forget } from "./checkpoint";
+import type { ZipSource } from "./takeout";
 
 async function thumbnail(file: File, type: Format, signal: AbortSignal) {
   const first = await renderThumbnail(file, type, signal);
@@ -82,7 +83,7 @@ async function renderThumbnail(file: File, type: Format, signal: AbortSignal) {
   }
 }
 
-export function format(file: File): Format | undefined {
+export function format(file: Pick<File, "name" | "type">): Format | undefined {
   if (Object.hasOwn(formats, file.type)) return file.type as Format;
   if (file.type && file.type !== "application/octet-stream") return;
   const ext = /[.]([a-z0-9]+)$/i.exec(file.name)?.[1].toLowerCase();
@@ -94,7 +95,7 @@ export function format(file: File): Format | undefined {
 
 export type Candidate = {
   key: number;
-  file: File;
+  file: File | ZipSource;
   sidecar?: File;
   type: Format;
   checked: boolean;
@@ -390,14 +391,26 @@ export async function runBackup(
   async function transfer(index: number) {
     const c = chosen[index];
     let key: string | undefined;
-    const { file, type } = c;
+    const { type } = c;
+    let release: (() => Promise<void>) | undefined;
     const describe = (text: string) => {
       stages.set(index, text);
       refresh();
     };
     try {
       c.status = "処理中";
-      const { hashes, captured } = await serial(async () => {
+      const { file, hashes, captured } = await serial(async () => {
+        let file: File;
+        let sidecar = c.sidecar;
+        if ("open" in c.file) {
+          describe("ZIP を確認中");
+          try {
+            ({ file, sidecar, release } = await c.file.open(signal));
+          } catch {
+            throw Error("zip");
+          }
+        } else file = c.file;
+        signal.throwIfAborted();
         describe("内容を確認中");
         let lastPercent = 0;
         c.hashes ??= await fingerprint(file, signal, (n) => {
@@ -407,8 +420,9 @@ export async function runBackup(
         });
         describe("撮影日を確認中");
         return {
+          file,
           hashes: c.hashes,
-          captured: await capture(file, type, c.sidecar),
+          captured: await capture(file, type, sidecar),
         };
       });
       // 同じ内容の予約を競合させない。別の写真を先に送り、重複は後で照合する。
@@ -467,12 +481,15 @@ export async function runBackup(
             ? "一時停止しました"
             : c.status === "容量不足"
               ? "容量不足で停止しました"
-              : error instanceof TransientFailure
-                ? "自動再試行を停止。時間をおいて再開してください。"
-                : "失敗しました。接続やファイルを確認してください。";
+              : error instanceof Error && error.message === "zip"
+                ? "ZIP を読み取れません。空き容量を確認するか、展開してフォルダから追加してください。"
+                : error instanceof TransientFailure
+                  ? "自動再試行を停止。時間をおいて再開してください。"
+                  : "失敗しました。接続やファイルを確認してください。";
       update(signal.aborted ? 0 : 1);
       if (!signal.aborted) controller.abort("failed");
     } finally {
+      await release?.().catch(() => {});
       if (key) active.delete(key);
       stages.delete(index);
     }

@@ -95,7 +95,8 @@ function empty() {
   return {
     checkpoint: undefined as Checkpoint | undefined,
     candidates: [] as Candidate[],
-    folder: undefined as boolean | undefined,
+    method: undefined as "folder" | "files" | "zip" | undefined,
+    zipCount: 0,
     offset: 0,
     skipped: 0,
     emptyFolder: false,
@@ -160,6 +161,8 @@ export class Backup extends Component<Props, State> {
   private dock = createRef<HTMLButtonElement>();
   private files = createRef<HTMLInputElement>();
   private directory = createRef<HTMLInputElement>();
+  private archives = createRef<HTMLInputElement>();
+  private zipScan?: AbortController;
   private scan: FileList | null = null;
   private picker?: {
     source: HTMLInputElement;
@@ -190,9 +193,12 @@ export class Backup extends Component<Props, State> {
       return;
     void this.add(source);
   };
+  private get inputs() {
+    return [this.files.current, this.directory.current, this.archives.current];
+  }
   componentDidMount() {
     this.directory.current?.addEventListener("input", this.fileChange);
-    for (const input of [this.files.current, this.directory.current]) {
+    for (const input of this.inputs) {
       input?.addEventListener("change", this.fileChange);
       input?.addEventListener("cancel", this.cancel);
     }
@@ -204,7 +210,7 @@ export class Backup extends Component<Props, State> {
   componentWillUnmount() {
     this.directory.current?.removeEventListener("input", this.fileChange);
     this.decision?.resolve(false);
-    for (const input of [this.files.current, this.directory.current]) {
+    for (const input of this.inputs) {
       input?.removeEventListener("change", this.fileChange);
       input?.removeEventListener("cancel", this.cancel);
     }
@@ -214,6 +220,8 @@ export class Backup extends Component<Props, State> {
     network()?.removeEventListener("change", this.checkConnection);
     this.run?.controller.abort();
     this.release();
+    this.zipScan?.abort();
+    this.zipScan = undefined;
     this.scan = null;
   }
   componentDidUpdate(prev: Props) {
@@ -257,7 +265,12 @@ export class Backup extends Component<Props, State> {
       this.release();
       // OS からの復帰時は change より先に選択結果が届く場合もある。
       const picker = this.picker;
-      if (same && picker?.pending && picker.source === this.directory.current)
+      if (
+        same &&
+        picker?.pending &&
+        (picker.source === this.directory.current ||
+          picker.source === this.archives.current)
+      )
         queueMicrotask(() => {
           if (
             picker === this.picker &&
@@ -306,9 +319,10 @@ export class Backup extends Component<Props, State> {
     this.release();
     this.dismissed = false;
     this.invalidatePicker();
+    this.zipScan?.abort();
+    this.zipScan = undefined;
     this.scan = null;
-    for (const source of [this.files.current, this.directory.current])
-      if (source) source.value = "";
+    for (const source of this.inputs) if (source) source.value = "";
     this.setState(empty());
   }
   canRemove() {
@@ -426,6 +440,13 @@ export class Backup extends Component<Props, State> {
     this.picker.pending = false;
   }
   private dismiss = () => {
+    if (this.zipScan) {
+      this.zipScan.abort();
+      this.zipScan = undefined;
+      this.scan = null;
+      if (this.archives.current) this.archives.current.value = "";
+      this.setState({ reading: false, scanning: "" });
+    }
     if (this.picker?.pending) {
       this.invalidatePicker();
       this.setState({ scanning: "" });
@@ -434,7 +455,12 @@ export class Backup extends Component<Props, State> {
       this.dismissed = true;
       this.addition.current?.close();
     } else if (this.state.checkpoint) {
-      this.setState({ folder: undefined, emptyFolder: false, skipped: 0 });
+      this.setState({
+        method: undefined,
+        zipCount: 0,
+        emptyFolder: false,
+        skipped: 0,
+      });
       this.addition.current?.close();
     } else this.clear();
   };
@@ -470,10 +496,12 @@ export class Backup extends Component<Props, State> {
     const files = source.files;
     if (this.scan) return;
     const folder = source === this.directory.current;
+    const zip = source === this.archives.current;
+    const method = folder ? "folder" : zip ? "zip" : "files";
     const picker = this.picker;
     if (
       this.state.started ||
-      (this.state.folder !== undefined && this.state.folder !== folder) ||
+      (this.state.method !== undefined && this.state.method !== method) ||
       (picker?.pending && picker.source !== source) ||
       (picker?.source === source && picker.session !== this.session)
     ) {
@@ -483,7 +511,7 @@ export class Backup extends Component<Props, State> {
     // 再認証中は入力欄に結果を残し、本人・目録・世代が一致したときだけ読む。
     if (
       picker?.pending &&
-      folder &&
+      (folder || zip) &&
       files?.length &&
       (document.hidden || !this.props.member)
     )
@@ -498,6 +526,47 @@ export class Backup extends Component<Props, State> {
       this.addition.current?.showModal();
     this.scan = files;
     const total = files.length;
+    if (zip) {
+      const controller = new AbortController();
+      this.zipScan = controller;
+      this.setState({ reading: true, scanning: "ZIP を確認中…" });
+      try {
+        const { scanTakeout } = await import("./takeout");
+        const { candidates, skipped } = await scanTakeout(
+          files,
+          controller.signal,
+        );
+        if (this.scan !== files) return;
+        if (!candidates.length) throw Error();
+        this.setState({
+          reading: false,
+          scanning: "",
+          method,
+          zipCount: total,
+          offset: 0,
+          candidates,
+          skipped,
+        });
+        this.checkConnection();
+      } catch (error) {
+        if (this.scan === files)
+          this.setState({
+            reading: false,
+            scanning:
+              (error instanceof Error && error.message === "parts"
+                ? "同じ出力の ZIP を 001 から連番で選んでください。"
+                : "写真・動画を含む Takeout ZIP を確認してください。") +
+              (this.state.candidates.length ? "元の選択を残しました。" : ""),
+          });
+      } finally {
+        if (this.scan === files) {
+          source.value = "";
+          this.scan = null;
+          this.zipScan = undefined;
+        }
+      }
+      return;
+    }
     const companion = folder ? sidecars(files) : undefined;
     let last = 0;
     const additions: Candidate[] = [];
@@ -541,7 +610,7 @@ export class Backup extends Component<Props, State> {
       return;
     }
     this.setState({
-      folder,
+      method,
       offset: 0,
       candidates: additions,
       skipped: total - additions.length,
@@ -652,6 +721,8 @@ export class Backup extends Component<Props, State> {
       skipped,
       offset,
       emptyFolder,
+      method,
+      zipCount,
       reading,
       scanning,
       running,
@@ -779,7 +850,7 @@ export class Backup extends Component<Props, State> {
             onCancel={(event) => {
               if (event.target !== event.currentTarget) return;
               event.preventDefault();
-              if (!busy || running) this.dismiss();
+              if (!busy || running || this.zipScan) this.dismiss();
             }}
           >
             <div className="toolbar">
@@ -797,7 +868,7 @@ export class Backup extends Component<Props, State> {
               <button
                 type="button"
                 id="dismiss"
-                disabled={reading}
+                disabled={reading && !this.zipScan}
                 onClick={this.dismiss}
               >
                 閉じる
@@ -823,6 +894,11 @@ export class Backup extends Component<Props, State> {
                 >
                   {blocked || temporary ? warning : ""}
                 </p>
+                {!!zipCount && !started && (
+                  <p>
+                    ZIP {zipCount} 個 ・ 最後の番号まで選んだかご確認ください
+                  </p>
+                )}
                 <p id="total" aria-live="polite">
                   {progress
                     ? processed === progress.total
@@ -978,7 +1054,7 @@ export class Backup extends Component<Props, State> {
               <button
                 type="button"
                 id="pickFiles"
-                hidden={this.state.folder}
+                hidden={!!method && method !== "files"}
                 disabled={busy}
                 onClick={() => this.choose(this.files.current)}
               >
@@ -1004,12 +1080,30 @@ export class Backup extends Component<Props, State> {
               <button
                 type="button"
                 id="folder"
-                hidden={!supportsFolder || this.state.folder === false}
+                hidden={!supportsFolder || (!!method && method !== "folder")}
                 disabled={busy}
                 onClick={() => this.choose(this.directory.current)}
               >
                 <Icon name="folder" />
                 {panel ? "フォルダを選び直す" : "フォルダから一括追加"}
+              </button>
+              <input
+                id="archives"
+                type="file"
+                ref={this.archives}
+                accept=".zip,application/zip"
+                multiple
+                hidden
+              />
+              <button
+                type="button"
+                id="chooseZip"
+                hidden={!!method && method !== "zip"}
+                disabled={busy}
+                onClick={() => this.choose(this.archives.current)}
+              >
+                <Icon name="folder" />
+                {panel ? "ZIP を選び直す" : "Google Takeout の ZIP を選ぶ"}
               </button>
             </div>
           </dialog>

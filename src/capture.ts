@@ -1,7 +1,7 @@
 import { validCapture } from "../shared/capture";
 
 // 同じフォルダ選択の中だけで、拡張子と大文字小文字を含む相対パスを照合する。
-type FolderFile = File & { webkitRelativePath?: string };
+type FolderFile = { name: string; webkitRelativePath?: string };
 // 同じ出力の分割番号だけを無視する。親ディレクトリ、出力日時、グループ、アルバムは区別する。
 function logicalPath(file: FolderFile) {
   return file.webkitRelativePath?.replace(
@@ -10,13 +10,13 @@ function logicalPath(file: FolderFile) {
   );
 }
 
-export function sidecars(files: Iterable<FolderFile>) {
-  const paths = new Map<string, File | null>();
+export function sidecars<T extends FolderFile>(files: Iterable<T>) {
+  const paths = new Map<string, T | null>();
   for (const f of files) {
     const p = logicalPath(f);
     if (p) paths.set(p, paths.has(p) ? null : f);
   }
-  return (file: FolderFile) => {
+  return (file: T) => {
     const path = logicalPath(file);
     if (!path || paths.get(path) !== file) return;
     const matches = [
