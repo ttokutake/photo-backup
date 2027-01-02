@@ -41,9 +41,13 @@ for (const direct of [false, true]) {
       if (req.url().includes("/dawn/thumb")) thumbs++;
     });
     await page.goto("/");
-    await page
-      .locator("[data-id=dawn] img")
-      .evaluate((el: HTMLImageElement) => el.decode());
+    const thumbnail = page.locator("[data-id=dawn] img");
+    // WebKit で遅延読み込みの開始と decode が競合しないよう、画像の取得を待つ。
+    await expect(thumbnail).toHaveJSProperty("complete", true);
+    await expect
+      .poll(() => thumbnail.evaluate((el: HTMLImageElement) => el.naturalWidth))
+      .toBeGreaterThan(0);
+    await thumbnail.evaluate((el: HTMLImageElement) => el.decode());
     expect(thumbs).toBe(1);
     const img = page.locator("#viewer img");
     const viewer = page.locator("#viewer");
