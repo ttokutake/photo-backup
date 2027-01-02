@@ -166,3 +166,35 @@ it("原本・旧版・削除マーカー・縮小画像の版を限定し、別�
   ])
     await expect(versions(env, file)).rejects.toThrow();
 });
+
+it("動画再生用の署名付き GET だけキャッシュと圧縮を避ける", async () => {
+  const requests: Request[] = [];
+  const env: StorageEnv = {
+    B2_BUCKET: "local-fixtures",
+    B2_REGION: "us-west-004",
+    B2_KEY_ID: randomUUID(),
+    B2_APPLICATION_KEY: randomUUID(),
+    OBJECTS: {
+      async fetch(input) {
+        requests.push(input as Request);
+        return new Response();
+      },
+    },
+  };
+  await s3(env, "test.mp4", {
+    method: "GET",
+    playback: true,
+    range: "bytes=45-50",
+  });
+  await s3(env, "test.mp4", { method: "GET" });
+  expect(
+    requests.map((r) => [
+      r.cache,
+      r.headers.get("Accept-Encoding"),
+      r.headers.get("Range"),
+    ]),
+  ).toEqual([
+    ["no-store", "identity", "bytes=45-50"],
+    ["default", null, null],
+  ]);
+});

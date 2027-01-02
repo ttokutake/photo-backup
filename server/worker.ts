@@ -241,20 +241,26 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
       `attachment; filename="${file}"${item.type ? `; filename*=UTF-8''${encodeURIComponent(safeName).replaceAll("'", "%27")}` : ""}`,
     );
   const status = range === null ? 200 : 206;
+  const playback = item.kind === "video" && match[2] === "original";
+  // 動画全体を要求された場合だけ、保管先からは通常 GET で取得する。
+  // ブラウザーには要求どおりの 206 と Content-Range を返す。
+  const whole = start === 0 && end === size - 1;
+  const partial = range !== null && !(playback && whole);
   const upstream = await s3(env, file, {
     method: "GET",
-    range: range === null ? undefined : `bytes=${start}-${end}`,
+    playback,
+    range: partial ? `bytes=${start}-${end}` : undefined,
   }).catch(() => null);
-  // 動画要素のエラーだけでは権限拒否と一時障害を区別できない。
-  // 確定済み動画の先頭だけ、同じパスに一度戻して認証と目録を再確認する。
-  // 閉じたプレーヤーの代わりに Worker から再取得しない。
+  // MP4 の索引は末尾にもある。先頭と小さな末尾の一時障害に限り、
+  // 再生中のブラウザーから認証・目録照合を経て同じ要求を一度だけやり直す。
+  const tail = start > 0 && end === size - 1 && size - start <= 1024 * 1024;
   if (
-    item.kind === "video" &&
-    match[2] === "original" &&
-    start === 0 &&
+    playback &&
+    (start === 0 || tail) &&
     !url.search &&
     (!upstream ||
-      ([404, 408, 500, 502, 503, 504].includes(upstream.status) &&
+      (([408, 500, 502, 503, 504].includes(upstream.status) ||
+        (start === 0 && upstream.status === 404)) &&
         !upstream.headers.has("Retry-After")))
   ) {
     await upstream?.body?.cancel().catch(() => {});
@@ -264,16 +270,57 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
       headers: { Location: `${url.pathname}?retry=1` },
     });
   }
+  const failed = (reason: string) => {
+    void upstream?.body?.cancel().catch(() => {});
+    const response = reply(502);
+    if (playback) {
+      const phase = whole
+        ? "WHOLE"
+        : start === 0
+          ? "HEAD"
+          : tail
+            ? "TAIL"
+            : "PART";
+      response.headers.set("X-Photo-Read", `${phase}-${reason}`);
+    }
+    return response;
+  };
+  if (!upstream) return failed("TRANSPORT");
+  if (upstream.status !== (partial ? 206 : 200)) {
+    const known = [200, 206, 401, 403, 404, 408, 416, 429, 500, 502, 503, 504];
+    return failed(
+      known.includes(upstream.status)
+        ? `STATUS-${upstream.status}`
+        : "STATUS-OTHER",
+    );
+  }
   if (
-    !upstream ||
-    upstream.status !== status ||
-    (item.identity &&
-      upstream.headers.get("x-amz-meta-identity") !== item.identity) ||
-    !upstream.body ||
-    upstream.headers.get("Content-Length") !== headers.get("Content-Length") ||
-    upstream.headers.get("Content-Range") !== headers.get("Content-Range")
+    item.identity &&
+    upstream.headers.get("x-amz-meta-identity") !== item.identity
   )
-    return reply(502);
+    return failed(
+      upstream.headers.has("x-amz-meta-identity")
+        ? "IDENTITY"
+        : "MISSING-IDENTITY",
+    );
+  if (!upstream.body) return failed("BODY");
+  if (
+    playback &&
+    (upstream.headers.get("Content-Encoding") ?? "identity").toLowerCase() !==
+      "identity"
+  )
+    return failed("ENCODING");
+  if (upstream.headers.get("Content-Length") !== headers.get("Content-Length"))
+    return failed(
+      upstream.headers.has("Content-Length") ? "LENGTH" : "MISSING-LENGTH",
+    );
+  if (
+    upstream.headers.get("Content-Range") !==
+    (partial ? headers.get("Content-Range") : null)
+  )
+    return failed(
+      upstream.headers.has("Content-Range") ? "RANGE" : "MISSING-RANGE",
+    );
   return new Response(upstream.body, { status, headers });
 }
 

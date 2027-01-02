@@ -61,14 +61,38 @@ async function object(request) {
       unlinkSync(`${path}.fault`);
       return new Response(null, { status: fault === "once-503" ? 503 : 404 });
     }
+    const range = request.headers.get("range");
+    const part = /^bytes=([1-9]\d*)-(\d+)$/.exec(range);
+    if (
+      op === "GET" &&
+      fault === "tail-503" &&
+      part &&
+      Number(part[2]) + 1 === statSync(`${directory}/objects/${file}`).size &&
+      Number(part[2]) - Number(part[1]) < 1024 * 1024
+    ) {
+      unlinkSync(`${path}.fault`);
+      return new Response(null, { status: 503 });
+    }
+    if (op === "GET" && fault === "wait-503")
+      return new Response(null, {
+        status: 503,
+        headers: { "Retry-After": "60" },
+      });
+    if (op === "GET" && fault === "ignore-range" && range) {
+      return saved(new Request(request.url));
+    }
     if (fault === "reject" && op === "complete")
       return new Response("<Error><Code>InvalidPart</Code></Error>");
     if (fault === `forbid-${op}`) return new Response(null, { status: 403 });
     const result = await saved(request);
     if (fault === `lost-${op}`) return new Response(null, { status: 503 });
-    if (fault === "wrong" && op === "HEAD")
+    if (fault === "wrong-range" && op === "GET")
+      result.headers.set("Content-Range", "bytes 0-127/128");
+    if (fault === "no-range" && op === "GET")
+      result.headers.delete("Content-Range");
+    if (fault === "wrong" && (op === "HEAD" || op === "GET"))
       result.headers.set("x-amz-meta-identity", "other");
-    if (fault === "short" && op === "HEAD")
+    if (fault === "short" && (op === "HEAD" || op === "GET"))
       result.headers.set("content-length", "1");
     if (op === "GET")
       appendFileSync(

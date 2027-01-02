@@ -31,6 +31,7 @@ type Operation = {
   part?: number;
   marker?: number;
   range?: string;
+  playback?: boolean;
   body?: ArrayBuffer | string;
   verifiedHash?: string;
   identity?: string;
@@ -137,9 +138,16 @@ export async function s3(env: StorageEnv, file: string, op: Operation) {
     "Authorization",
     `AWS4-HMAC-SHA256 Credential=${id}/${scope}, SignedHeaders=${list}, Signature=${signature}`,
   );
+  if (op.playback) headers.set("Accept-Encoding", "identity");
   const request = new Request(
     `https://${host}${path}${query ? `?${query}` : ""}`,
-    { method, headers, body, redirect: "manual" },
+    {
+      method,
+      headers,
+      body,
+      redirect: "manual",
+      cache: op.playback ? "no-store" : undefined,
+    },
   );
   return env.OBJECTS ? env.OBJECTS.fetch(request) : fetch(request);
 }
