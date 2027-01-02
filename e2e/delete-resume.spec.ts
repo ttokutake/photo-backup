@@ -83,7 +83,9 @@ for (const mode of [
   "再試行失敗",
   "権限不足",
 ]) {
-  test(`非表示で削除の応答を失ったとき：${mode}`, async ({ page }) => {
+  test(`削除中に画面を離れ24時間後に復帰：${mode}`, async ({ page }) => {
+    const now = Date.now();
+    await page.clock.setFixedTime(now);
     await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
     await page.goto("/");
     await expect(page.locator("[data-id=dawn]")).toBeVisible();
@@ -126,6 +128,7 @@ for (const mode of [
     await settled;
     expect(calls).toEqual([first]);
     expect(checks).toEqual([]);
+    await page.clock.setFixedTime(now + 24 * 60 * 60 * 1000);
     await visibility(page, false);
     if (mode === "完了済み" || mode === "未着") {
       await expect(page.locator(".toast")).toHaveText("2件を削除しました。");
@@ -146,26 +149,30 @@ for (const mode of [
   "目録",
   "初期化",
   "認証失効",
-  "期限",
+  "31分後",
+  "72時間後",
   "中止",
   "再読込",
 ]) {
-  test(`確認済みでも後続を送信しない：${mode}`, async ({ page }) => {
+  const resume = mode === "31分後" || mode === "72時間後";
+  test(`画面復帰時に確認済みの残りを${resume ? "再開する" : "送信しない"}：${mode}`, async ({
+    page,
+  }) => {
     const now = Date.now();
-    if (mode === "期限") await page.clock.setFixedTime(now);
+    await page.clock.setFixedTime(now);
     await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
     await page.goto("/");
     await expect(page.locator("[data-id=dawn]")).toBeVisible();
-    let writes = 0;
+    const writes: string[] = [];
     const gate = Promise.withResolvers<void>();
     await page.route("**/api/media/*", async (route) => {
       if (route.request().method() !== "DELETE") return route.continue();
-      writes++;
+      writes.push(route.request().url().split("/").pop() ?? "");
       await gate.promise;
       await route.fulfill({ status: 204 }).catch(() => {});
     });
-    await start(page);
-    await expect.poll(() => writes).toBe(1);
+    const expected = await start(page);
+    await expect.poll(() => writes.length).toBe(1);
     if (mode === "中止") await page.getByText("残りの削除を中止").click();
     await visibility(page, true);
     if (mode === "再読込") {
@@ -177,8 +184,10 @@ for (const mode of [
       );
       gate.resolve();
       await done;
-      if (mode === "期限")
-        await page.clock.setFixedTime(now + 30 * 60 * 1000 + 1000);
+      await page.clock.setFixedTime(
+        now + (mode === "31分後" ? 31 : 72 * 60) * 60 * 1000,
+      );
+      expect(writes).toEqual(expected.slice(0, 1));
       if (mode === "本人")
         await page.setExtraHTTPHeaders({ "x-scenario": "b" });
       if (mode === "初期化" || mode === "目録" || mode === "認証失効")
@@ -194,12 +203,19 @@ for (const mode of [
     }
     if (mode === "認証失効") await expect(page.locator("#retry")).toBeVisible();
     else await expect(page.locator("#pick")).toBeEnabled();
-    if (mode === "中止" || mode === "期限")
+    if (resume) {
+      await expect(page.locator(".toast")).toHaveText("2件を削除しました。");
+      expect(writes).toEqual(expected);
+      return;
+    }
+    if (mode === "中止")
       await expect(
-        page.getByText(/1 \/ 2件の削除を確認しました。.*(中止|期限)/),
+        page.getByText(
+          /1 \/ 2件の削除を確認しました。残りの削除を中止しました。/,
+        ),
       ).toBeVisible();
     await expect(page.locator("dialog[open]")).toHaveCount(0);
     await expect(page.locator(".toast")).toBeEmpty();
-    expect(writes).toBe(1);
+    expect(writes).toEqual(expected.slice(0, 1));
   });
 }

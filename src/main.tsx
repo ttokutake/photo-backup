@@ -509,7 +509,6 @@ type Deletion = {
   catalogId: string;
   generation: string;
   ids: string[];
-  expires: number;
   done: number;
   step: "delete" | "check" | "retry";
   stopped?: boolean;
@@ -994,7 +993,6 @@ function App() {
       catalogId: page.catalogId,
       generation: page.generation,
       ids: [...new Set(targets.map((item) => item.id))],
-      expires: Date.now() + 30 * 60 * 1000,
       step: "delete",
       done: 0,
     });
@@ -1007,8 +1005,7 @@ function App() {
     }
     // 非表示中は一覧を消して次の送信を止める。送信中の1件は復帰後も同じ応答を待つ。
     if (!page || document.hidden) return;
-    const { member, catalogId, generation, ids, done, expires, stopped } =
-      deletion;
+    const { member, catalogId, generation, ids, done, stopped } = deletion;
     if (
       page.member !== member ||
       page.catalogId !== catalogId ||
@@ -1033,12 +1030,8 @@ function App() {
     const last = flight.current?.job;
     const resumed =
       last?.ids === ids && last.done === done && last.step === deletion.step;
-    if (!resumed && (stopped || Date.now() >= expires)) {
-      finish(
-        page,
-        done,
-        stopped ? "残りの削除を中止しました。" : "確認の有効期限が切れました。",
-      );
+    if (!resumed && stopped) {
+      finish(page, done, "残りの削除を中止しました。");
       return;
     }
     operation.current?.showModal();
@@ -1057,8 +1050,7 @@ function App() {
         result === "unknown" &&
         resumed &&
         !stopped &&
-        deletion.step === "delete" &&
-        Date.now() < expires
+        deletion.step === "delete"
       ) {
         advance("check");
       } else if (result === "remaining") {
