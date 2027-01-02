@@ -538,6 +538,9 @@
     object-fit: contain;
     min-width: 0;
   }
+  #viewer button {
+    background: var(--rose);
+  }
   #viewerActions {
     padding: 10px 8px max(14px, env(safe-area-inset-bottom));
     text-align: center;

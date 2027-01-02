@@ -113,10 +113,21 @@ function Viewer({
   const [toast, notify] = useToast();
   const [sharing, setSharing] = useState<{ id: string; failed: boolean }>();
   const [failed, setFailed] = useState("");
+  const [restorePaused, setRestorePaused] = useState(!!restored);
+  const playId =
+    item.kind === "video" && !restorePaused && failed !== item.id
+      ? item.id
+      : undefined;
 
   useLayoutEffect(() => {
     dialog.current?.showModal();
   }, []);
+  useLayoutEffect(() => {
+    // 開いた直後の操作中に再生を要求する。端末が拒否しても標準の操作は残す。
+    if (!playId || document.hidden) return;
+    const player = dialog.current?.querySelector("video");
+    if (player?.paused) void player.play().catch(() => {});
+  }, [playId]);
   useLayoutEffect(() => {
     // 一覧側で表示を消す前に、スワイプ後の現在位置だけを記憶する。
     const hide = () => {
@@ -147,6 +158,7 @@ function Viewer({
   function change(i: number) {
     if (i < 0 || i >= group.length) return;
     info(false);
+    setRestorePaused(false);
     setFailed("");
     move(i);
   }
@@ -220,7 +232,22 @@ function Viewer({
         }}
       >
         {failed === item.id ? (
-          "読み込めません。一覧を再読み込みしてください。"
+          item.kind === "video" ? (
+            <div>
+              <p role="alert">動画を読み込めませんでした。</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setRestorePaused(false);
+                  setFailed("");
+                }}
+              >
+                もう一度再生
+              </button>
+            </div>
+          ) : (
+            "読み込めません。一覧を再読み込みしてください。"
+          )
         ) : item.kind === "video" ? (
           <video
             key={item.id}
@@ -228,8 +255,8 @@ function Viewer({
             controls
             playsInline
             muted
-            autoPlay={!restored}
-            preload={restored ? "none" : undefined}
+            autoPlay={!restorePaused}
+            preload={restorePaused ? "none" : undefined}
             src={`${path}original`}
             onError={error}
           />
