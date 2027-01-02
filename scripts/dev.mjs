@@ -67,7 +67,7 @@ async function object(request) {
       op === "GET" &&
       fault === "tail-503" &&
       part &&
-      Number(part[2]) + 1 === statSync(path).size &&
+      Number(part[2]) + 1 === statSync(`${directory}/objects/${file}`).size &&
       Number(part[2]) - Number(part[1]) < 1024 * 1024
     ) {
       unlinkSync(`${path}.fault`);
