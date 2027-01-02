@@ -22,7 +22,7 @@ flowchart LR
 
 server/household.ts が権限・進捗・目録、server/library.ts が表示情報と Range、server/worker.ts が認証と HTTP、src が画面を担当する。全経路で Access の audience と identity を検証し、許可した2人に限定する。未認証は401、対象外の利用者は403。項目は所有者か明示した共有先だけに許可し、隠した項目と未知の ID はともに404。縮小画像、原本、保存、各 Range で判定を繰り返す。単一区間を正規化し、範囲外・複数区間は416。上流のステータス、長さ、Content-Range が違えば502。Worker は本体を一括展開しない。
 
-本番では全経路に Cloudflare Access を必須とし、[配信前監査](production.md)で対象アプリのポリシー参照を照合する。非公開の B2 US West には Worker 経由で読み書きする。署名付き GET はコピーで認証を迂回できるため公開しない。外部共有リンクも作らない。将来の保存容量は2人で合計100 GBを目安とし、Workers Free の範囲を守る。
+本番では全経路に Cloudflare Access を必須とし、[配信前監査](production.md)で対象アプリのポリシー参照を照合する。非公開の B2 US West には Worker 経由で読み書きする。署名付き GET はコピーで認証を迂回できるため公開しない。外部共有リンクも作らない。Workers Free の範囲を守る。
 
 ## 保存方式の選択
 
@@ -93,9 +93,9 @@ flowchart TD
 
 ## 容量と通信
 
-初回は合計15 GB以内、将来は2人合計100,000,000,000バイトを想定する。1件は最大15,000,000,000バイト、1,789区間以内。原本、縮小画像、処理中の予約を数え、未確定の縮小画像は128 KiBを確保する。目録には原本を格納しない。取得は日付・IDによる48件のページ単位。縮小画像は遅延取得し、閲覧・保存はストリームを返す。動画の再生位置変更では要求された範囲だけを扱う。
+保存上限は[2人合計100 GB](../server/backup.ts)、[1件15 GB](../shared/backup.ts)（最大1,789区間）。初回は合計15 GB以内を想定する。原本、縮小画像、処理中の予約を数え、未確定の縮小画像は128 KiBを確保する。目録には原本を格納しない。取得は日付・IDによる48件のページ単位。縮小画像は遅延取得し、閲覧・保存はストリームを返す。動画の再生位置変更では要求された範囲だけを扱う。
 
-本番前に日次予算、通信量、CPU、DB 書き込み数を測る。保存量と日次の利用上限は別に管理する。Workers Free で大量のハッシュ検証や署名が収まるかは未検証。低速回線での復帰、実機メモリ、サムネイル生成、途中失敗時の予約解放も要検証。外部の課金設定だけに依存しない。
+大容量転送の検証では日次予算、通信量、CPU、DB 書き込み数を測る。保存量と日次の利用上限は別に管理する。Workers Free で大量のハッシュ検証や署名が収まるかは未検証。低速回線での復帰、実機メモリ、サムネイル生成、途中失敗時の予約解放も要検証。外部の課金設定だけに依存しない。
 
 参考資料は Backblaze の「S3-Compatible App Keys」「Call the S3-Compatible API」「Lifecycle Rules」と Cloudflare の「Workers Limits」「Durable Objects Limits」。
 
@@ -115,7 +115,7 @@ flowchart TD
 
 端末記録の再利用期限は取得から24時間。本人・目録・本人登録の世代から、復元記録とは用途を分けて鍵を導出し、AES-GCM で最大8 MiBずつ暗号化する。項目・版・形式・期限と区間順を照合し、写真名・鍵・本人登録情報は保存しない。同じ端末で認証済みのコードからは復号できる。保存不可・破損・退避時も通常の取得に戻る。期限切れは次の起動時などに整理し、本人変更、初期化、削除操作、アプリでの認証失敗や閲覧拒否時には該当記録の削除を試みる。共有解除後の表示には必ず再認可が必要。Access でページ自体が遮断された場合や端末がオフラインの場合、遠隔からの消去は保証できない。
 
-[Cloudflare の上限](https://developers.cloudflare.com/cache/concepts/default-cache-behavior/)は Free で1ファイル512 MB。[動画・大容量配信の制限](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/delivering-videos-with-cloudflare/)もあり、[Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) の内容は拠点間で複製されない。[非公開 B2 の配信](https://www.backblaze.com/docs/cloud-storage-deliver-private-backblaze-b2-content-through-cloudflare-cdn)は現行の認証付き Worker を維持し、2人での効果が不明な CDN 共有キャッシュは追加しない。
+[Cloudflare の上限](https://developers.cloudflare.com/cache/concepts/default-cache-behavior/)は Free で1ファイル512 MB。[動画・大容量配信の制限](https://developers.cloudflare.com/fundamentals/reference/policies-compliances/delivering-videos-with-cloudflare/)もあり、[Cache API](https://developers.cloudflare.com/workers/runtime-apis/cache/) の内容は拠点間で複製されない。[非公開 B2 の配信](https://www.backblaze.com/docs/cloud-storage-deliver-private-backblaze-b2-content-through-cloudflare-cdn)は認証付き Worker を経由し、2人での効果が不明な CDN 共有キャッシュは追加しない。
 
 縮小画像の通常 GET だけ、端末に private, no-cache, must-revalidate で保存を許可する。確定後の縮小画像は上書きせず、再登録では別の UUID を発行する。縮小画像の実バイトの SHA-256 と項目 ID から作った版を URL と ETag に反映する。旧形式や応答喪失後の HEAD 照合だけで版を証明できない項目は no-store にする。Worker は Access と現在の目録の権限を確認した上で、世帯・閲覧者・項目・保存時の識別子・長さから作る ETag が一致すれば 304 を返し、B2 を読まない。B2 をアプリ外で変更しても目録からは検出できない。端末に保存されたバイトは共有解除・ログアウト・初期化後もブラウザーが削除するまで残り得る。
 
@@ -150,7 +150,7 @@ Linux の Chromium 412×915、合成3項目、ローカル1回の観測。操作
 
 Linux の workerd プロセスの user と system の時間差分（10 ms 刻み）には開発用プロキシ、Worker、DO が混在する。埋め込み後の HTML と512pxアイコンは各200要求平均で1.35 ms と1.80 ms、304では0.60 ms と0.65 ms。プロセス全体の最大 RSS は前後とも約172 MiB。どちらも個々の isolate の CPU・メモリ計測ではない。特に区間照合は実環境で別途評価する。
 
-Wrangler dry-run のサイズは28.21 KiB から73.96 KiB（gzip 35.46 KiB）。[Workers の制限](https://developers.cloudflare.com/workers/platform/limits/) に対してサイズには余裕がある。
+計測時の Wrangler dry-run では28.21 KiB から73.96 KiB（gzip 35.46 KiB）に増えた。配信前に圧縮後のサイズを [Workers の制限](https://developers.cloudflare.com/workers/platform/limits/) と照合する。
 
 Workers Free の目安は10 ms CPU/HTTP要求、128 MB/隔離環境、10万要求/日。8 MiB 区間の照合と保存は [Durable Object](https://developers.cloudflare.com/durable-objects/platform/limits/) 側で実行する（CPU の既定上限は1呼び出し30秒）。フロントの Worker は要求本文をストリームで渡す。SQLite DO は1個1 GB、日次10万要求・13,000 GB秒、SQLite 書込10万行/日。索引とトリガーも考慮する。15 GB の単一ファイルなら最大1,789区間で、開始・完了・HEAD を含む S3 操作は縮小画像なしで1,792回。小さいファイルが多数のときは容量より要求数と行数が制約になる。実際の無料枠への適合は配信前に別途測定する。
 

@@ -27,7 +27,7 @@ Cloudflare の対象アカウントで Manage Account → Account API Tokens →
   $ErrorActionPreference = 'Stop'
   if ($env:GH_DEBUG) { throw 'Disable GH_DEBUG first' }
   $repo = 'ttokutake/photo-backup'
-  $account = gh api repos/ttokutake/shared-shopping-list/actions/variables/CLOUDFLARE_ACCOUNT_ID --jq '.value'
+  $account = gh api repos/ttokutake/shopping-hub/actions/variables/CLOUDFLARE_ACCOUNT_ID --jq '.value'
   if ($LASTEXITCODE -ne 0 -or !$account -or $account -cnotmatch '^[0-9a-f]{32}$') { throw 'Account ID' }
   $names = @(gh api "repos/$repo/actions/variables" --paginate --jq '.variables[].name')
   if ($LASTEXITCODE -ne 0) { throw 'Repository variables' }
@@ -109,7 +109,7 @@ Worker の既存 Secret は `B2_KEY_ID` と `B2_APPLICATION_KEY`。GitHub には
 
 Access の検証済み本人情報から得た UUID のハッシュを初回 API 利用時に各枠に固定する。同じメールを使う別 UUID、同一 UUID の別枠利用を拒否する。初回は本人がそれぞれログインし、共有前に両者の目録を確認する。
 
-旧 UUID 配列方式は本番未配信で、移行対象の実データはない。旧目録への自動フォールバックは行わない。メールの実変更や AUD 変更では別目録となり、古い原本や容量予約を引き継がない。変更・復元時はログインと書き込みを止め、旧目録、所有者、本人の同一性、容量、原本を照合してから別途承認した移行を行う。空の目録で運用を再開したり、枠の固定を削除して所有権を移したりしない。共有世代を更新してから本人のみで復元を検証する。
+旧 UUID 配列方式は本番未配信のため、旧目録への自動フォールバックは行わない。メールの実変更や AUD 変更では別目録となり、古い原本や容量予約を引き継がない。変更・復元時はログインと書き込みを止め、旧目録、所有者、本人の同一性、容量、原本を照合してから別途承認した移行を行う。空の目録で運用を再開したり、枠の固定を削除して所有権を移したりしない。共有世代を更新してから本人のみで復元を検証する。
 
 ## 本人だけの試用目録を初期化する
 
