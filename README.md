@@ -29,7 +29,7 @@ pnpm dev
 ```sh
 pnpm check
 pnpm test
-bash infra/check-main.test.sh
+node infra/check-main.test.mjs
 node infra/release.test.mjs
 pnpm build
 node scripts/catalog.test.mjs

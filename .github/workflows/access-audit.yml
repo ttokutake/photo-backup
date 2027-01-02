@@ -41,7 +41,7 @@ jobs:
       - id: current
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash infra/check-main.sh
+        run: node infra/check-main.mjs
       - id: inspect
         env:
           PIN_CANDIDATE: ${{ inputs.pin_candidate }}
