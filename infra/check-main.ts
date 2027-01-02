@@ -2,39 +2,52 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
-function check(ok) {
+function check(ok: unknown): asserts ok {
   if (!ok) throw Error("main の検証に失敗しました");
 }
 
-function run(command, ...args) {
+function run(command: string, ...args: string[]) {
   return execFileSync(command, args, {
     encoding: "utf8",
     stdio: "pipe",
   }).replace(/\n+$/, "");
 }
 
-export async function checkMain(env, exec = run, wait = sleep) {
+export async function checkMain(
+  env: NodeJS.ProcessEnv,
+  exec = run,
+  wait: (ms: number) => void | Promise<void> = sleep,
+) {
   const { GITHUB_SHA: sha, GITHUB_EVENT_NAME: event } = env;
   const repo = "ttokutake/photo-backup";
   const workflow = event === "push" ? "ci" : "access-audit";
   check(
     env.GITHUB_REPOSITORY === repo &&
       env.GITHUB_REPOSITORY_ID === "1517742452" &&
-      ["push", "workflow_dispatch", "schedule"].includes(event) &&
+      ["push", "workflow_dispatch", "schedule"].includes(event ?? "") &&
       env.GITHUB_REF === "refs/heads/main" &&
       env.GITHUB_REF_PROTECTED === "true" &&
       env.GITHUB_RUN_ATTEMPT === "1" &&
       env.RUNNER_DEBUG !== "1" &&
       env.GITHUB_WORKFLOW_REF ===
         `${repo}/.github/workflows/${workflow}.yml@refs/heads/main` &&
+      typeof sha === "string" &&
       env.GITHUB_WORKFLOW_SHA === sha &&
       /^[0-9a-f]{40}$/.test(sha) &&
       exec("git", "rev-parse", "--show-object-format") === "sha1" &&
       exec("git", "rev-parse", "HEAD") === sha,
   );
 
-  const api = (path) => JSON.parse(exec("gh", "api", `repos/${repo}/${path}`));
-  let id;
+  type Row = Record<string, unknown>;
+  const api = (
+    path: string,
+  ): {
+    total_count: number;
+    workflow_runs?: Row[];
+    jobs?: Row[];
+    check_runs?: Row[];
+  } => JSON.parse(exec("gh", "api", `repos/${repo}/${path}`));
+  let id: number | undefined;
   for (let attempt = 0; attempt < 60; attempt++) {
     const { workflow_runs: runs, total_count } = api(
       `actions/runs?branch=main&event=dynamic&head_sha=${sha}`,
@@ -54,6 +67,7 @@ export async function checkMain(env, exec = run, wait = sleep) {
           result.head_branch === "main" &&
           result.event === "dynamic" &&
           result.run_attempt === 1 &&
+          typeof result.id === "number" &&
           Number.isSafeInteger(result.id) &&
           result.id > 0,
       );
@@ -92,6 +106,7 @@ export async function checkMain(env, exec = run, wait = sleep) {
   check(
     exec("gh", "api", `repos/${repo}/commits/main`, "--jq", ".sha") === sha,
   );
+  check(env.GITHUB_OUTPUT);
   appendFileSync(env.GITHUB_OUTPUT, `sha=${sha}\n`);
 }
 

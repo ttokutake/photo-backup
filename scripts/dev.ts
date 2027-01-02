@@ -10,9 +10,14 @@ import {
   unlinkSync,
 } from "node:fs";
 import { Readable } from "node:stream";
-import { Miniflare } from "miniflare";
-import { bindings, verified } from "./signature.mjs";
-import { storage } from "./storage.mjs";
+import {
+  type Request as LocalRequest,
+  type Response as LocalResponse,
+  Miniflare,
+  type MiniflareFetcherBinding,
+} from "miniflare";
+import { bindings, verified } from "./signature.ts";
+import { storage } from "./storage.ts";
 
 const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8"));
 const catalog = JSON.parse(readFileSync(".seed/catalog.json", "utf8"));
@@ -23,7 +28,7 @@ const test = process.env.PHOTO_E2E === "1";
 mkdirSync(".wrangler", { recursive: true });
 const directory = test ? mkdtempSync(".wrangler/test-") : ".wrangler/s3";
 const saved = storage(`${directory}/objects`);
-async function object(request) {
+async function object(request: LocalRequest) {
   if (!(await verified(request))) return new Response(null, { status: 403 });
   const url = new URL(request.url);
   const file =
@@ -62,7 +67,7 @@ async function object(request) {
       return new Response(null, { status: fault === "once-503" ? 503 : 404 });
     }
     const range = request.headers.get("range");
-    const part = /^bytes=([1-9]\d*)-(\d+)$/.exec(range);
+    const part = /^bytes=([1-9]\d*)-(\d+)$/.exec(range ?? "");
     if (
       op === "GET" &&
       fault === "tail-503" &&
@@ -104,17 +109,20 @@ async function object(request) {
   if (request.method !== "GET") return new Response(null, { status: 405 });
   const path = `.seed/${file}`;
   const size = statSync(path).size;
-  const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range"));
+  const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range") ?? "");
   const start = range ? Number(range[1]) : 0;
   const end = range ? Number(range[2]) : size - 1;
   const headers = new Headers({ "Content-Length": String(end - start + 1) });
   if (range) headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
   if (process.env.PHOTO_E2E === "1")
     appendFileSync(".seed/reads", `${String(end - start + 1)}\n`);
-  return new Response(Readable.toWeb(createReadStream(path, { start, end })), {
-    status: range ? 206 : 200,
-    headers,
-  });
+  return new Response(
+    Readable.toWeb(createReadStream(path, { start, end })) as BodyInit,
+    {
+      status: range ? 206 : 200,
+      headers,
+    },
+  );
 }
 // 本人情報と合成目録を供給するのはループバックのテスト環境だけ。
 const entry = `import worker from "./worker.js"
@@ -190,14 +198,18 @@ const runtime = new Miniflare({
             exportName: "Household",
           },
           SEED: { type: "text", value: JSON.stringify(catalog) },
+          // Miniflare は Node の標準 Response も受け取れる。専用の型への変換はこの境界に限る。
           SHELL_LOG: {
             type: "fetcher",
             handler: async (req) => {
               appendFileSync(".seed/shell", `${await req.text()}\n`);
-              return new Response(null);
+              return new Response(null) as unknown as LocalResponse;
             },
           },
-          OBJECTS: { type: "fetcher", handler: object },
+          OBJECTS: {
+            type: "fetcher",
+            handler: object as unknown as MiniflareFetcherBinding["handler"],
+          },
         },
       },
     },

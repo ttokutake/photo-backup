@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { manifest } from "./release.mjs";
+import { manifest } from "./release.ts";
 
+if (!process.env.RUNNER_TEMP || !process.env.GITHUB_OUTPUT)
+  throw Error("検査の出力先がありません");
 const digest = manifest(".");
 const output = join(process.env.RUNNER_TEMP, "roundtrip");
 const worker = "bundle/worker.js";

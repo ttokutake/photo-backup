@@ -9,11 +9,29 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { auditFailureCode, hash, audit as inspect } from "./access.mjs";
-import { manifest, publish as release, releaseCode } from "./release.mjs";
+import { type TestContext, test } from "node:test";
+import pkg from "../package.json" with { type: "json" };
+import {
+  auditFailureCode,
+  hash,
+  audit as inspect,
+  type Requester,
+} from "./access.ts";
+import {
+  type Execute,
+  manifest,
+  publish as release,
+  releaseCode,
+} from "./release.ts";
 
-function setup(ctx) {
+if (process.env.GITHUB_ACTIONS === "true")
+  test("CI とローカルで Wrangler の固定版が一致する", () => {
+    assert.equal(pkg.devDependencies.wrangler, process.env.WRANGLER_VERSION);
+  });
+
+type Fixture = ReturnType<typeof setup>;
+type Change = [Record<string, unknown>, string, unknown];
+function setup(ctx: TestContext) {
   const temp = mkdtempSync(join(tmpdir(), "release-"));
   ctx.after(() => rmSync(temp, { recursive: true, force: true }));
   const dir = join(temp, "release");
@@ -27,7 +45,7 @@ function setup(ctx) {
     B2_BUCKET: "example",
     SHARE_EPOCH: id(),
   };
-  const env = {
+  const env: Record<string, string> = {
     GITHUB_EVENT_NAME: "push",
     PHOTO_BACKUP_MODE: "publish",
     GITHUB_RUN_ID: "123",
@@ -61,7 +79,11 @@ function setup(ctx) {
     aud: hash(id()),
     destinations: [{ type: "worker", worker_id: w.id }],
     allowed_idps: [id()],
-    policies: [{ id: id(), precedence: 1 }],
+    policies: [{ id: id(), precedence: 1 }] as {
+      id: string;
+      precedence: number;
+      decision?: string;
+    }[],
   };
   env.PHOTO_BACKUP_PIN = hash(
     JSON.stringify([
@@ -99,12 +121,20 @@ function setup(ctx) {
       ]),
     ),
   };
-  const audit = (input, fetcher) => inspect(input, fetcher, trust);
+  const audit = (input: NodeJS.ProcessEnv, fetcher: Requester) =>
+    inspect(input, fetcher, trust);
   const secrets = ["B2_KEY_ID", "B2_APPLICATION_KEY"].map((name) => ({
     name,
     type: "secret_text",
   }));
-  const version = {
+  const version: {
+    id: string;
+    created_on?: string;
+    assets?: object;
+    env?: object;
+    migration_tag?: string;
+    bindings: Record<string, unknown>[];
+  } = {
     id: id(),
     migration_tag: "v1",
     bindings: [
@@ -117,11 +147,14 @@ function setup(ctx) {
       },
     ],
   };
-  const deployment = {
+  const deployment: {
+    created_on?: string;
+    versions: { version_id: string; percentage: string | number }[];
+  } = {
     versions: [{ version_id: version.id, percentage: 100 }],
   };
-  const calls = [];
-  const request = async (url, opt) => {
+  const calls: string[] = [];
+  const request: Requester = async (url, opt) => {
     calls.push(url);
     assert.equal(opt.redirect, "manual");
     assert.equal(opt.credentials, "omit");
@@ -132,6 +165,7 @@ function setup(ctx) {
         302,
       );
     }
+    assert.ok(opt.headers);
     if (opt.headers.Authorization === `Bearer ${env.CLOUDFLARE_API_TOKEN}`)
       assert.ok(
         [
@@ -146,7 +180,7 @@ function setup(ctx) {
         `Bearer ${env.CLOUDFLARE_READ_TOKEN}`,
       );
     const prefix = `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/`;
-    const result = new Map([
+    const result = new Map<string, unknown>([
       ["workers/workers/photo-backup", w],
       ["access/apps?page=1&per_page=50", [app]],
       [`access/apps/${app.id}`, app],
@@ -167,7 +201,8 @@ function setup(ctx) {
     const { scope, audience, time } = await audit(env, request);
     Object.assign(env, { SCOPE: scope, AUDIENCE: audience, TIME: time });
   }
-  const publish = (e, cli, fetcher) => release(e, cli, fetcher, trust);
+  const publish = (e: NodeJS.ProcessEnv, cli: Execute, fetcher: Requester) =>
+    release(e, cli, fetcher, trust);
   return {
     t,
     env,
@@ -185,7 +220,7 @@ function setup(ctx) {
     host,
   };
 }
-function deploy({ version, deployment, secrets }) {
+function deploy({ version, deployment, secrets }: Fixture) {
   version.id = crypto.randomUUID();
   deployment.versions = [{ version_id: version.id, percentage: 100 }];
   version.created_on = deployment.created_on = "2026-12-31T00:00:00Z";
@@ -216,18 +251,20 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
   env.ACCESS_ALLOWED_EMAILS_JSON = JSON.stringify(
     JSON.parse(expected).reverse(),
   ).toUpperCase();
-  let path;
+  let path: string | undefined;
   await publish(
     env,
     (_, args, opts) => {
       path = args[args.indexOf("--secrets-file") + 1];
       assert.equal(
-        JSON.parse(readFileSync(path)).ACCESS_ALLOWED_EMAILS_JSON,
+        JSON.parse(readFileSync(path, "utf8")).ACCESS_ALLOWED_EMAILS_JSON,
         expected,
       );
       assert.equal(opts.env.CLOUDFLARE_READ_TOKEN, undefined);
       assert.equal(opts.env.ACCESS_ALLOWED_EMAILS_JSON, undefined);
-      const config = JSON.parse(readFileSync(join(dir, "wrangler.jsonc")));
+      const config = JSON.parse(
+        readFileSync(join(dir, "wrangler.jsonc"), "utf8"),
+      );
       assert.equal(config.vars.AUD, `sha256:${hash(app.aud)}`);
       assert.equal(config.assets, undefined);
       assert.deepEqual(config.secrets.required, [
@@ -242,6 +279,7 @@ test("one authorized deploy, no read credential passed to Wrangler", async (ctx)
     },
     request,
   );
+  assert.ok(path);
   assert.equal(existsSync(path), false);
   assert.equal(calls.length, 20);
 });
@@ -264,7 +302,7 @@ test("reject drift, unexpected exposure and missing secrets", async (ctx) => {
     [app, "policies", [...app.policies, ...app.policies]],
     [secrets[0], "name", "SEED"],
     [secrets[1], "name", "other"],
-  ]) {
+  ] as Change[]) {
     const old = obj[key];
     obj[key] = bad;
     await assert.rejects(audit(env, request));
@@ -298,6 +336,7 @@ test("stop before CLI on replay, incomplete settings, missing login or artifact 
   let invoked = false;
   const execute = () => {
     invoked = true;
+    throw Error();
   };
   for (const patch of [
     { PHOTO_BACKUP_MODE: "" },
@@ -354,7 +393,7 @@ test("only a manual initial audit with publishing off can produce a digest, neve
     [app.policies[0], "id", crypto.randomUUID()],
     [app, "allowed_idps", [crypto.randomUUID()]],
     [app, "aud", hash("changed")],
-  ]) {
+  ] as Change[]) {
     const before = obj[key];
     obj[key] = value;
     if (key !== "aud") await assert.rejects(audit(initial, request));
@@ -371,9 +410,9 @@ test("only a single visible application can lead to a detail request", async (ct
   const { audit, env, request, calls, app, t } = setup(ctx);
   const first = "access/apps?page=1&per_page=50",
     second = "access/apps?page=2&per_page=50";
-  const page = (rows, info) =>
+  const page = (rows: unknown, info?: unknown) =>
     Response.json({ success: true, result: rows, result_info: info });
-  const run = (rows, info, next = []) =>
+  const run = (rows: unknown, info?: unknown, next: unknown = []) =>
     audit(env, (url, opt) =>
       url.endsWith(first)
         ? page(rows, info)
@@ -500,7 +539,7 @@ test("release rejects Static Assets and Worker replacement", async (ctx) => {
   const { env, request, publish, dir, authorize, w } = setup(ctx);
   await authorize();
   const path = join(dir, "wrangler.jsonc");
-  const config = JSON.parse(readFileSync(path));
+  const config = JSON.parse(readFileSync(path, "utf8"));
   writeFileSync(
     path,
     JSON.stringify({
@@ -517,6 +556,7 @@ test("release rejects Static Assets and Worker replacement", async (ctx) => {
       env,
       () => {
         invoked = true;
+        throw Error();
       },
       request,
     ),
@@ -536,9 +576,14 @@ test("audit failures expose only a local stage and bounded API category", async 
   };
   const privateText = JSON.stringify(env);
   assert.equal(auditFailureCode(new Error(privateText)), "INTERNAL");
-  async function reject(code, fetcher = request, input = initial) {
+  async function reject(
+    code: string,
+    fetcher: Requester = request,
+    input: NodeJS.ProcessEnv = initial,
+  ) {
     await assert.rejects(audit(input, fetcher), (error) => {
       assert.equal(auditFailureCode(error), code);
+      assert.ok(error instanceof Error);
       assert.equal(error.cause, undefined);
       assert.ok(!String(error).includes(privateText));
       return true;
@@ -564,7 +609,7 @@ test("audit failures expose only a local stage and bounded API category", async 
     [429, "RATE_LIMIT"],
     [500, "HTTP"],
     [200, "ENVELOPE"],
-  ]) {
+  ] as const) {
     await reject(`APP_LIST_${category}`, (url, opt) =>
       url.includes("/access/apps?")
         ? new Response(`!${privateText}`, { status })
@@ -585,7 +630,7 @@ test("audit failures expose only a local stage and bounded API category", async 
     [app.policies[0], "id", app.id, "POLICY_REFERENCE"],
     [app, "allowed_idps", [app.id], "IDP_REFERENCE"],
     [secrets[0], "name", privateText, "EXTRA_SECRET,KEY_ID_MISSING"],
-  ]) {
+  ] as [...Change, string][]) {
     const old = object[key];
     object[key] = value;
     await reject(code);
@@ -693,7 +738,7 @@ test("diagnose simultaneous binding failures with only fixed codes and no extra 
     ],
     [[key, app, { name: marker, type: "secret_key" }], "OTHER_TYPE"],
   ]) {
-    version.bindings = bindings;
+    Reflect.set(version, "bindings", bindings);
     calls.length = 0;
     await assert.rejects(audit(env, request), (error) => {
       assert.equal(auditFailureCode(error), code);
@@ -733,6 +778,7 @@ test("reject a different active version between read audit and publish", async (
       state.env,
       () => {
         ran = true;
+        throw Error();
       },
       state.request,
     ),
@@ -758,7 +804,7 @@ test("post-deploy verifies the receipt, traffic, both B2 secrets, members, DO an
     ({ w }) => {
       w.id = "e".repeat(32);
     },
-  ]) {
+  ] satisfies ((state: Fixture) => unknown)[]) {
     const state = setup(ctx);
     await state.authorize();
     let ran = false;
@@ -778,7 +824,7 @@ test("post-deploy verifies the receipt, traffic, both B2 secrets, members, DO an
   }
 });
 
-function ownerAudit(env) {
+function ownerAudit(env: NodeJS.ProcessEnv) {
   return {
     ...env,
     GITHUB_EVENT_NAME: "workflow_dispatch",
@@ -828,7 +874,7 @@ test("本人の監査と配信の双方で固定した名前空間の一致を�
     [version, "bindings", [...version.bindings, binding]],
     [version, "bindings", version.bindings.slice(1)],
     [deployment.versions[0], "percentage", 50],
-  ]) {
+  ] as Change[]) {
     const before = Object.getOwnPropertyDescriptor(object, key);
     object[key] = value;
     await assert.rejects(audit(pinned, request));
@@ -848,14 +894,18 @@ test("existing app deployments omit migrations and require the same namespace be
     const state = setup(ctx);
     const { env, request, audit, authorize, version, dir, publish } = state;
     deploy(state);
-    env.PHOTO_BACKUP_PIN = (await audit(ownerAudit(env), request)).pin;
+    const { pin } = await audit(ownerAudit(env), request);
+    assert.ok(pin);
+    env.PHOTO_BACKUP_PIN = pin;
     await authorize();
     if (change === "before") version.bindings[3].namespace_id = "b".repeat(32);
     let ran = false;
     const task = publish(
       env,
       () => {
-        const config = JSON.parse(readFileSync(join(dir, "wrangler.jsonc")));
+        const config = JSON.parse(
+          readFileSync(join(dir, "wrangler.jsonc"), "utf8"),
+        );
         assert.equal(config.migrations, undefined);
         ran = true;
         const receipt = deploy(state);
@@ -870,7 +920,7 @@ test("existing app deployments omit migrations and require the same namespace be
     assert.equal(ran, change !== "before");
   }
 });
-function sqliteConfirmation(pin, namespace) {
+function sqliteConfirmation(pin: string, namespace: string) {
   return hash(`["sqlite-confirmation-v1","${pin}","${namespace}"]`);
 }
 test("only the owner-confirmed namespace and current PIN qualify without account-wide requests", async (ctx) => {
@@ -893,7 +943,7 @@ test("only the owner-confirmed namespace and current PIN qualify without account
     sqliteConfirmation(hash("other"), "a".repeat(32)),
     `${env.PHOTO_BACKUP_SQLITE_PIN} `,
   ]) {
-    const bad = { ...env, PHOTO_BACKUP_SQLITE_PIN: value };
+    const bad = { ...env, PHOTO_BACKUP_SQLITE_PIN: value } as NodeJS.ProcessEnv;
     for (const mode of [
       {},
       { GITHUB_EVENT_NAME: "schedule" },
@@ -911,6 +961,7 @@ test("only the owner-confirmed namespace and current PIN qualify without account
         bad,
         () => {
           ran = true;
+          throw Error();
         },
         request,
       ),
@@ -939,6 +990,7 @@ test("missing B2 inheritance or invalid member input prevents Wrangler invocatio
         state.env,
         () => {
           ran = true;
+          throw Error();
         },
         state.request,
       ),
@@ -975,7 +1027,7 @@ test("only fixed diagnostics escape CLI failures and uncertain receipts", async 
     ],
     [{ status: 0, stdout: secret }, "CLI_RECEIPT"],
     [{ status: 0, stdout: `Current Version ID: ${secret}` }, "CLI_BINDINGS"],
-  ]) {
+  ] as const) {
     const state = setup(ctx);
     await state.authorize();
     let calls = 0;
@@ -988,7 +1040,11 @@ test("only fixed diagnostics escape CLI failures and uncertain receipts", async 
         },
         state.request,
       ),
-      (error) => releaseCode(error) === code && !error.stack.includes(secret),
+      (error) =>
+        error instanceof Error &&
+        releaseCode(error) === code &&
+        typeof error.stack === "string" &&
+        !error.stack.includes(secret),
     );
     assert.equal(calls, 1);
     assert.equal(state.calls.length, 14);
@@ -1001,7 +1057,7 @@ test("fail closed before and after CLI without leaking provider responses", asyn
     [599, "PRE_WORKER_HTTP"],
     [503, "POST_WORKER_HTTP_503"],
     [0, "PRE_WORKER_NETWORK"],
-  ]) {
+  ] as const) {
     const state = setup(ctx);
     await state.authorize();
     let executions = 0;
@@ -1019,7 +1075,11 @@ test("fail closed before and after CLI without leaking provider responses", asyn
           return new Response(secret, { status });
         },
       ),
-      (error) => releaseCode(error) === code && !error.stack.includes(secret),
+      (error) =>
+        error instanceof Error &&
+        releaseCode(error) === code &&
+        typeof error.stack === "string" &&
+        !error.stack.includes(secret),
     );
     assert.equal(executions, status === 503 ? 1 : 0);
   }

@@ -6,7 +6,7 @@ export const bindings = {
   B2_REGION: "us-west-004",
   B2_BUCKET: "local-fixtures",
 };
-export async function verified(request) {
+export async function verified(request: import("miniflare").Request) {
   const url = new URL(request.url);
   const h = request.headers;
   const date = h.get("x-amz-date");
@@ -22,7 +22,7 @@ export async function verified(request) {
       (url.pathname === "/local-fixtures/" &&
         url.searchParams.has("versions") &&
         /^photo-backup\/v1\/[0-9a-f-]{36}$/.test(
-          url.searchParams.get("prefix"),
+          url.searchParams.get("prefix") ?? "",
         ))
     )
   )

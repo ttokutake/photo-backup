@@ -29,7 +29,7 @@ deepStrictEqual(
     .sort(),
   ["index.css", "index.js", "takeout.js"],
 );
-const types = {
+const types: Record<string, string> = {
   html: "text/html",
   webmanifest: "application/manifest+json",
   png: "image/png",
@@ -41,7 +41,7 @@ const entries = [...paths, ...built.map((name) => `assets/${name}`)].map(
     const path = `dist/${name}`;
     ok(lstatSync(path).isFile());
     const bytes = readFileSync(path);
-    const type = types[name.split(".").pop()];
+    const type = types[name.slice(name.lastIndexOf(".") + 1)];
     const png = type === "image/png";
     return [
       name === "index.html" ? "/" : `/${name}`,

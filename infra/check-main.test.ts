@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkMain } from "./check-main.mjs";
+import { checkMain } from "./check-main.ts";
 
 const sha = "a".repeat(40);
 const repo = "ttokutake/photo-backup";
@@ -22,7 +22,7 @@ const jobs = ["Analyze (javascript-typescript)", "Analyze (actions)"].map(
   (name) => ({ name, head_sha: sha, conclusion: "success" }),
 );
 
-function fixture(ctx) {
+function fixture(ctx: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "check-main-"));
   ctx.after(() => rmSync(dir, { recursive: true, force: true }));
   const output = join(dir, "output");
@@ -39,7 +39,7 @@ function fixture(ctx) {
     GITHUB_WORKFLOW_SHA: sha,
     GITHUB_WORKFLOW_REF: `${repo}/.github/workflows/ci.yml@${ref}`,
   };
-  const calls = [];
+  const calls: string[] = [];
   async function verify({
     runs = [run],
     total,
@@ -50,9 +50,19 @@ function fixture(ctx) {
     format = "sha1",
     head = sha,
     start = 0,
+  }: {
+    runs?: unknown[];
+    total?: number;
+    list?: typeof jobs;
+    count?: number;
+    builds?: number;
+    main?: string;
+    format?: string;
+    head?: string;
+    start?: number;
   } = {}) {
     let attempts = 0;
-    const exec = (command, ...args) => {
+    const exec = (command: string, ...args: string[]) => {
       const path = [command, ...args].join(" ");
       calls.push(path);
       switch (path) {
@@ -116,10 +126,13 @@ test("リポジトリ、イベント、実行元、コミットが異なる場�
     },
   ]) {
     await assert.rejects(
-      checkMain({ ...env, ...change }, (...args) => calls.push(args)),
+      checkMain({ ...env, ...change }, (...args) => {
+        calls.push(args.join(" "));
+        return "";
+      }),
     );
   }
-  assert.deepEqual(calls, []);
+  assert.equal(calls.length, 0);
   await assert.rejects(verify({ format: "sha256" }));
   await assert.rejects(verify({ head: "other" }));
   assert.ok(calls.every((c) => c.startsWith("git ")));

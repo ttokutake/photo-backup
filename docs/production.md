@@ -1,6 +1,6 @@
 # GitHub Actions からの配信
 
-初期状態では配信しない。Workers Builds の Git 接続は解除したままにする。保護された main の CI だけが配信できる。PR、再実行、手動の監査は配信しない。配信前の監査は CI の通常ジョブ、手動・定期監査は `access-audit.yml`（Production Access audit）で実行する。各ジョブは `cloudflare-read` を直接指定し、同じ `infra/access.mjs` で検証する。
+初期状態では配信しない。Workers Builds の Git 接続は解除したままにする。保護された main の CI だけが配信できる。PR、再実行、手動の監査は配信しない。配信前の監査は CI の通常ジョブ、手動・定期監査は `access-audit.yml`（Production Access audit）で実行する。各ジョブは `cloudflare-read` を直接指定し、同じ `infra/access.ts` で検証する。
 
 ## 1. 監査を準備する
 

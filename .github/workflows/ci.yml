@@ -51,7 +51,7 @@ jobs:
             github.actor == github.repository_owner && github.triggering_actor == github.repository_owner))
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: node infra/model.mjs changed
+        run: node infra/model.ts changed
       - name: Restore the model checker archive
         if: steps.model.outputs.required == 'true'
         id: checker
@@ -64,7 +64,7 @@ jobs:
         timeout-minutes: 5
         env:
           QUINT_HOME: ${{ runner.temp }}/quint
-        run: node infra/model.mjs verify
+        run: node infra/model.ts verify
       - name: Cache the verified archive on protected main only
         if: github.event_name == 'push' && steps.model.outputs.required == 'true' && steps.checker.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -72,16 +72,15 @@ jobs:
       - run: pnpm dev:seed
       - name: Check production gates with synthetic data
         run: |
-          node infra/check-main.test.mjs
-          node infra/release.test.mjs
-          node -e "require('node:assert/strict').equal(require('./package.json').devDependencies.wrangler, process.env.WRANGLER_VERSION)"
+          node infra/check-main.test.ts
+          node infra/release.test.ts
       - run: pnpm build
       - name: Test catalog migration and administrator reset in isolated workerd
-        run: node scripts/catalog.test.mjs
+        run: node scripts/catalog.test.ts
       - run: pnpm exec playwright install --with-deps webkit
       - name: Compare dry-run inputs and test with Chrome and WebKit
         id: verified
-        run: node infra/check-build.mjs
+        run: node infra/check-build.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: &production >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -134,7 +133,7 @@ jobs:
         id: current
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node infra/check-main.mjs
+        run: node infra/check-main.ts
       - id: inspect
         env:
           PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
@@ -145,7 +144,7 @@ jobs:
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
           PHOTO_BACKUP_SQLITE_PIN: ${{ vars.PHOTO_BACKUP_SQLITE_PIN }}
           CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
-        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.mjs
+        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.ts
 
   publish:
     needs: [verify, audit]
@@ -181,4 +180,4 @@ jobs:
           PHOTO_BACKUP_SQLITE_PIN: ${{ vars.PHOTO_BACKUP_SQLITE_PIN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
           ACCESS_ALLOWED_EMAILS_JSON: ${{ secrets.ACCESS_ALLOWED_EMAILS_JSON }}
-        run: node infra/release.mjs publish
+        run: node infra/release.ts publish

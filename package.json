@@ -7,11 +7,11 @@
     "node": "26.x"
   },
   "scripts": {
-    "dev": "pnpm build && node scripts/dev.mjs",
-    "dev:seed": "node scripts/seed.mjs",
-    "build": "vite build && node scripts/embed.mjs && wrangler deploy --dry-run --outdir bundle",
+    "dev": "pnpm build && node scripts/dev.ts",
+    "dev:seed": "node scripts/seed.ts",
+    "build": "vite build && node scripts/embed.ts && wrangler deploy --dry-run --outdir bundle",
     "lint": "biome ci .",
-    "typecheck": "tsc && tsc -p server",
+    "typecheck": "tsc && tsc -p server && tsc -p tsconfig.scripts.json",
     "check:files": "unused-check --files",
     "check": "pnpm lint && pnpm check:files && pnpm typecheck",
     "test": "pnpm test:model && vitest run server",
