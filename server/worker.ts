@@ -244,8 +244,28 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
   const upstream = await s3(env, file, {
     method: "GET",
     range: range === null ? undefined : `bytes=${start}-${end}`,
-  });
+  }).catch(() => null);
+  // 動画要素のエラーだけでは権限拒否と一時障害を区別できない。
+  // 確定済み動画の先頭だけ、同じパスに一度戻して認証と目録を再確認する。
+  // 閉じたプレーヤーの代わりに Worker から再取得しない。
   if (
+    item.kind === "video" &&
+    match[2] === "original" &&
+    start === 0 &&
+    !url.search &&
+    (!upstream ||
+      ([404, 408, 500, 502, 503, 504].includes(upstream.status) &&
+        !upstream.headers.has("Retry-After")))
+  ) {
+    await upstream?.body?.cancel().catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return new Response(null, {
+      status: 307,
+      headers: { Location: `${url.pathname}?retry=1` },
+    });
+  }
+  if (
+    !upstream ||
     upstream.status !== status ||
     (item.identity &&
       upstream.headers.get("x-amz-meta-identity") !== item.identity) ||
