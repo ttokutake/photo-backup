@@ -262,3 +262,103 @@ for (const action of ["閉じる", "別の項目を表示する", "アプリを�
       await expect(page.locator("#viewer img")).toBeVisible();
   });
 }
+
+test("先頭の後に取得する動画末尾で一度だけ障害が起きても再生できる", async ({
+  page,
+  browserName,
+}) => {
+  await page.setExtraHTTPHeaders({ "x-test-space": `trial-${randomUUID()}` });
+  // 合成 MP4 の索引を末尾に移す。元の映像データの位置は変えない。
+  const data = readFileSync("tests/fixtures/dune.mp4");
+  const index = data.indexOf("moov") - 4;
+  const moov = Buffer.from(
+    data.subarray(index, index + data.readUInt32BE(index)),
+  );
+  data.write("free", index + 4);
+  const padding = Buffer.alloc(12 * 1024 * 1024);
+  padding.writeUInt32BE(padding.length);
+  padding.write("free", 4);
+  await page.goto("/");
+  await page.locator("#pick").click();
+  const picker = page.waitForEvent("filechooser");
+  await page.locator("#pickFiles").click();
+  await (await picker).setFiles({
+    name: "tail.mp4",
+    mimeType: "video/mp4",
+    buffer: Buffer.concat([data, padding, moov]),
+  });
+  await page.locator("#begin").click();
+  const tile = page.getByRole("button", { name: "tail.mp4、動画" });
+  await expect(tile).toBeVisible({ timeout: 15000 });
+  const id = await tile.getAttribute("data-id");
+  writeFileSync(`.seed/${id}.mp4.fault`, "tail-503");
+  const statuses: number[] = [];
+  page.on("response", (r) => {
+    if (new URL(r.url()).pathname === `/api/media/${id}/original`)
+      statuses.push(r.status());
+  });
+  await tile.click();
+  await playing(page);
+  if (browserName === "chromium")
+    expect(statuses.slice(0, 3)).toEqual([206, 307, 206]);
+});
+
+test("動画の全範囲と部分取得を区別し、応答の不一致や権限エラーでは再送しない", async ({
+  page,
+  request,
+}) => {
+  const space = `trial-${randomUUID()}`;
+  const tile = await upload(page, false, space);
+  const id = await tile.getAttribute("data-id");
+  const fault = `.seed/${id}.mp4.fault`;
+  const path = `/api/media/${id}/original`;
+  const data = readFileSync("tests/fixtures/dune.mp4");
+  const get = (range: string, query = "") =>
+    request.get(path + query, {
+      headers: { "x-test-space": space, Range: range },
+      maxRedirects: 0,
+    });
+  writeFileSync(fault, "ignore-range");
+  const whole = await get("bytes=0-");
+  expect(whole.status()).toBe(206);
+  expect(whole.headers()["content-range"]).toBe(
+    `bytes 0-${data.length - 1}/${data.length}`,
+  );
+  expect(whole.headers()["x-mock-reads"]).toBe("1");
+  expect((await whole.body()).equals(data)).toBe(true);
+  for (const [mode, diagnostic] of [
+    ["ignore-range", "STATUS-200"],
+    ["wrong", "IDENTITY"],
+    ["short", "LENGTH"],
+    ["no-range", "MISSING-RANGE"],
+    ["wrong-range", "RANGE"],
+    ["forbid-GET", "STATUS-403"],
+    ["wait-503", "STATUS-503"],
+  ] as const) {
+    writeFileSync(fault, mode);
+    const bad = await get("bytes=-128");
+    expect(bad.status()).toBe(502);
+    expect(bad.headers()["x-photo-read"]).toBe(`TAIL-${diagnostic}`);
+    expect(bad.headers()["cache-control"]).toBe("private, no-store");
+    expect(bad.headers()["x-mock-reads"]).toBe("1");
+    expect((await bad.body()).length).toBe(0);
+  }
+  writeFileSync(fault, "wrong");
+  const wrong = await get("bytes=0-");
+  expect(wrong.status()).toBe(502);
+  expect(wrong.headers()["x-photo-read"]).toBe("WHOLE-IDENTITY");
+  writeFileSync(fault, "once-404");
+  expect((await get("bytes=-128")).status()).toBe(502);
+  writeFileSync(fault, "lost-GET");
+  const first = await get("bytes=-128");
+  expect(first.status()).toBe(307);
+  expect(first.headers().location).toBe(`${path}?retry=1`);
+  const last = await get("bytes=-128", "?retry=1");
+  expect(last.status()).toBe(502);
+  expect(last.headers()["x-photo-read"]).toBe("TAIL-STATUS-503");
+  writeFileSync(fault, "");
+  const ok = await get("bytes=-128", "?retry=1");
+  expect(ok.status()).toBe(206);
+  expect(ok.headers()["x-photo-read"]).toBeUndefined();
+  expect((await ok.body()).equals(data.subarray(-128))).toBe(true);
+});
