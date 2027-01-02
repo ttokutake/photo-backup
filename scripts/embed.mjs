@@ -21,8 +21,12 @@ deepStrictEqual(readdirSync("dist").sort(), ["assets", ...paths]);
 ok(lstatSync("dist/assets").isDirectory());
 const built = readdirSync("dist/assets").sort();
 deepStrictEqual(
-  built.map((name) => /^index-[\w-]+\.(css|js)$/.exec(name)?.[1]).sort(),
-  ["css", "js"],
+  built
+    .map((name) =>
+      /^(index|takeout)-[\w-]+\.(css|js)$/.exec(name)?.slice(1).join("."),
+    )
+    .sort(),
+  ["index.css", "index.js", "takeout.js"],
 );
 const types = {
   html: "text/html",

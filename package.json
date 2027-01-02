@@ -34,6 +34,7 @@
     "wrangler": "4.176.0"
   },
   "dependencies": {
+    "@zip.js/zip.js": "2.31.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   }

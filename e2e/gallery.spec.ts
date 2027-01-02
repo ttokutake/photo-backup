@@ -347,7 +347,10 @@ test("embedded shell bytes, conditional GET and Range always require Access", as
     "icon-512.png",
     ...readdirSync("dist/assets").map((name) => `assets/${name}`),
   ];
-  expect(names).toHaveLength(7);
+  expect(names).toHaveLength(8);
+  expect(
+    names.filter((name) => name.startsWith("assets/takeout-")),
+  ).toHaveLength(1);
   for (const name of names) {
     const url = name === "index.html" ? "/" : `/${name}`;
     const ok = await request.get(url);
