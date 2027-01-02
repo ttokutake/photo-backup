@@ -26,7 +26,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "node scripts/dev.mjs",
+    command: "node scripts/dev.ts",
     env: { PHOTO_E2E: "1" },
     url: baseURL,
     reuseExistingServer: false,

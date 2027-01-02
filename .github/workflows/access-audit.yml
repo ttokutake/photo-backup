@@ -41,7 +41,7 @@ jobs:
       - id: current
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash infra/check-main.sh
+        run: node infra/check-main.ts
       - id: inspect
         env:
           PIN_CANDIDATE: ${{ inputs.pin_candidate }}
@@ -52,4 +52,4 @@ jobs:
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
           PHOTO_BACKUP_SQLITE_PIN: ${{ vars.PHOTO_BACKUP_SQLITE_PIN }}
           CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
-        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.mjs
+        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.ts

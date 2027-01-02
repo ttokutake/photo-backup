@@ -1,4 +1,7 @@
-import { spawnSync } from "node:child_process";
+import {
+  type SpawnSyncOptionsWithStringEncoding,
+  spawnSync,
+} from "node:child_process";
 import {
   lstatSync,
   mkdtempSync,
@@ -15,14 +18,29 @@ import {
   check,
   hash,
   login,
+  type Progress,
+  type Requester,
   reader,
   scope,
+  type Trust,
   target,
   token,
   workerMetadata,
-} from "./access.mjs";
+} from "./access.ts";
 
-function config(dir) {
+type Result = {
+  status?: number | null;
+  stderr?: string;
+  stdout?: string;
+  signal?: string | null;
+  error?: NodeJS.ErrnoException;
+};
+export type Execute = (
+  command: string,
+  args: string[],
+  options: SpawnSyncOptionsWithStringEncoding & { env: NodeJS.ProcessEnv },
+) => Result;
+function config(dir: string) {
   const c = JSON.parse(readFileSync(join(dir, "wrangler.jsonc"), "utf8"));
   check(
     /^\d{4}-\d{2}-\d{2}$/.test(c.compatibility_date) &&
@@ -40,8 +58,8 @@ function config(dir) {
   );
   return c;
 }
-export function manifest(dir, isolated = false) {
-  const list = (name) => {
+export function manifest(dir: string, isolated = false) {
+  const list = (name: string) => {
     const p = join(dir, name);
     check(lstatSync(p).isDirectory());
     return readdirSync(p).sort();
@@ -66,7 +84,7 @@ export function manifest(dir, isolated = false) {
   return digest;
 }
 // CLI 出力、例外メッセージ、API 応答本文、未知のエラーコードは一切転送しない。
-function cliFailure(result) {
+function cliFailure(result: Result) {
   if (result.error?.code === "ETIMEDOUT") return "CLI_TIMEOUT";
   if (result.error || result.signal) return "CLI_PROCESS";
   const output = [result.stderr, result.stdout].join("\n");
@@ -92,19 +110,20 @@ const statuses = [
   400, 401, 403, 404, 408, 409, 412, 413, 429, 500, 502, 503, 504,
 ];
 class ReleaseFailure extends Error {
-  constructor(code) {
+  declare readonly code: string;
+  constructor(code: string) {
     super("Release unconfirmed");
     this.code = code;
   }
 }
-export function releaseCode(error) {
+export function releaseCode(error: unknown) {
   return error instanceof ReleaseFailure ? error.code : "INTERNAL";
 }
 export async function publish(
-  env,
-  execute = spawnSync,
-  request = fetch,
-  trust,
+  env: NodeJS.ProcessEnv,
+  execute: Execute = spawnSync,
+  request: Requester = fetch,
+  trust?: Trust,
 ) {
   const progress = { stage: "INPUT", api: "" };
   try {
@@ -113,8 +132,15 @@ export async function publish(
     throw new ReleaseFailure(progress.stage + progress.api);
   }
 }
-async function deploy(env, execute, request, trust, progress) {
+async function deploy(
+  env: NodeJS.ProcessEnv,
+  execute: Execute,
+  request: Requester,
+  trust: Trust | undefined,
+  progress: Progress,
+) {
   const t = target(env);
+  check(env.RUNNER_TEMP);
   const dir = join(env.RUNNER_TEMP, "release");
   const emails = allowedEmails(env.ACCESS_ALLOWED_EMAILS_JSON);
   check(
@@ -152,7 +178,7 @@ async function deploy(env, execute, request, trust, progress) {
   check(age >= 0 && age < 300000);
   progress.stage = "PREPARE";
   const home = mkdtempSync(join(env.RUNNER_TEMP, "private-"));
-  let receipt;
+  let receipt: string | undefined;
   try {
     const path = join(home, "bindings.json");
     writeFileSync(
@@ -222,6 +248,7 @@ async function deploy(env, execute, request, trust, progress) {
       throw Error();
     }
     progress.stage = "CLI_RECEIPT";
+    check(typeof result.stdout === "string");
     const ids = [
       ...result.stdout.matchAll(
         /^Current Version ID: ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})[ \t]*$/gm,

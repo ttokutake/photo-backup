@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 
 mkdirSync(".seed", { recursive: true });
-function copy(file) {
+function copy(file: string) {
   copyFileSync(`tests/fixtures/${file}`, `.seed/${file}`);
   return statSync(`.seed/${file}`).size;
 }

@@ -5,21 +5,67 @@ import { storage, uuid } from "../server/config.ts";
 
 import trusted from "./trust.json" with { type: "json" };
 
-export function check(ok) {
+export type Requester = (
+  url: string,
+  options: RequestInit & { headers?: Record<string, string> },
+) => Response | Promise<Response>;
+export type Trust = typeof trusted;
+export type Progress = { stage?: string; api?: string };
+type Get = ReturnType<typeof reader>;
+type Target = {
+  app?: string;
+  host?: string;
+  SHARE_EPOCH: string;
+  B2_BUCKET: string;
+  B2_REGION: string;
+};
+type Version = {
+  migration_tag?: string;
+  bindings: {
+    type: string;
+    name: string;
+    class_name?: string;
+    namespace_id?: string;
+  }[];
+  id: string;
+};
+type AccessApp = {
+  id: string;
+  name: string;
+  type: string;
+  auto_redirect_to_identity: boolean;
+  session_duration: string;
+  aud?: string;
+  destinations: unknown[];
+  self_hosted_domains?: unknown;
+  allowed_idps: string[];
+  policies: {
+    id: string;
+    precedence: number;
+    reusable?: boolean;
+    decision?: string;
+  }[];
+  read_service_tokens_from_header?: unknown;
+  allow_authenticate_via_warp?: boolean;
+  options_preflight_bypass?: boolean;
+};
+export function check(ok: unknown): asserts ok {
   if (!ok) throw Error("Production guard failed");
 }
-export const hash = (data) => createHash("sha256").update(data).digest("hex");
-const hex = (value, size) =>
+export const hash = (data: string | Uint8Array) =>
+  createHash("sha256").update(data).digest("hex");
+const hex = (value: unknown, size: number): value is string =>
   typeof value === "string" &&
   value.length === size &&
   /^[a-f0-9]+$/.test(value);
-export const token = (value) =>
+export const token = (value: unknown): value is string =>
   typeof value === "string" && /^[!-~]{20,1024}$/.test(value);
-const one = (values) =>
+const one = <T>(values: T[]): T | undefined =>
   Array.isArray(values) && values.length === 1 ? values[0] : undefined;
 
-function settings(env) {
-  const t = JSON.parse(env.PHOTO_BACKUP_TARGET);
+function settings(env: NodeJS.ProcessEnv): Target {
+  check(env.PHOTO_BACKUP_TARGET);
+  const t: Target = JSON.parse(env.PHOTO_BACKUP_TARGET);
   check(
     hex(env.CLOUDFLARE_ACCOUNT_ID, 32) &&
       equal(Object.keys(t).sort(), [
@@ -38,17 +84,26 @@ function settings(env) {
   );
   return t;
 }
-export function target(env) {
+export function target(env: NodeJS.ProcessEnv) {
   check(hex(env.PHOTO_BACKUP_PIN, 64));
   return settings(env);
 }
-export function scope(env, audience, time, worker) {
+export function scope(
+  env: NodeJS.ProcessEnv,
+  audience: string | undefined,
+  time: string | undefined,
+  worker: {
+    id: string;
+    host: string;
+    active: { id: string; namespace: string };
+  },
+) {
   check(
     hex(env.MANIFEST, 64) &&
       hex(audience, 64) &&
       hex(env.GITHUB_SHA, 40) &&
       env.TRUSTED_MAIN === env.GITHUB_SHA &&
-      /^\d+$/.test(env.GITHUB_RUN_ID),
+      /^\d+$/.test(env.GITHUB_RUN_ID ?? ""),
   );
   verifySqlite(env, worker.active.namespace);
   return hash(
@@ -66,17 +121,17 @@ export function scope(env, audience, time, worker) {
     ]),
   );
 }
-const options = () => ({
+const options = (): Omit<RequestInit, "headers"> => ({
   redirect: "manual",
   credentials: "omit",
   cache: "no-store",
   signal: AbortSignal.timeout(10000),
 });
-export async function login(host, request) {
+export async function login(host: string, request: Requester) {
   for (const path of ["/", "/api/media", "/api/uploads"]) {
     const response = await request(`https://${host}${path}`, options());
     await response.body?.cancel();
-    const url = new URL(response.headers.get("location"));
+    const url = new URL(response.headers.get("location") ?? "");
     check(
       !response.redirected &&
         [302, 303, 307, 308].includes(response.status) &&
@@ -90,9 +145,9 @@ export async function login(host, request) {
   }
 }
 // トークンから見えるアプリは必ず 1 件に限定する。広い範囲から対象を探してはならない。
-async function singleApp(get) {
-  async function page(number, count) {
-    const { result, result_info: info = {} } = await get(
+async function singleApp(get: Get) {
+  async function page(number: number, count: number) {
+    const { result, result_info: info = {} } = await get<AccessApp[]>(
       `access/apps?page=${number}&per_page=50`,
     );
     check(
@@ -118,9 +173,14 @@ async function singleApp(get) {
   if (total === undefined) await page(2, 0);
   return app;
 }
-export function reader(env, key, request, progress = {}) {
+export function reader(
+  env: NodeJS.ProcessEnv,
+  key: unknown,
+  request: Requester,
+  progress: Progress = {},
+) {
   check(token(key) && hex(env.CLOUDFLARE_ACCOUNT_ID, 32));
-  return async function get(path) {
+  return async function get<T>(path: string) {
     progress.api = "_NETWORK";
     const res = await request(
       `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/${path}`,
@@ -135,14 +195,27 @@ export function reader(env, key, request, progress = {}) {
       ]).get(res.status) ?? "_HTTP";
     check(res.status === 200 && !res.redirected);
     progress.api = "_ENVELOPE";
-    const body = await res.json();
+    const body: {
+      success: boolean;
+      result: T;
+      result_info?: Record<string, unknown>;
+    } = await res.json();
     check(body.success === true);
     progress.api = "";
     return body;
   };
 }
-export async function workerMetadata(get, t, trust = trusted, progress = {}) {
-  const { result: w } = await get("workers/workers/photo-backup");
+export async function workerMetadata(
+  get: Get,
+  t: Target,
+  trust = trusted,
+  progress: Progress = {},
+) {
+  const { result: w } = await get<{
+    name: string;
+    id: string;
+    subdomain: { url: string; enabled: boolean; previews_enabled: boolean };
+  }>("workers/workers/photo-backup");
   const url = w.subdomain.url;
   const host = new URL(url).hostname;
   const origin = `https://${host}`;
@@ -163,7 +236,7 @@ export async function workerMetadata(get, t, trust = trusted, progress = {}) {
   );
   return { id: w.id, host };
 }
-function week(value) {
+function week(value: unknown) {
   const match =
     typeof value === "string" &&
     /^(?:(\d{1,3})h)?(?:(\d{1,5})m)?(?:(\d{1,7})s)?$/.exec(value);
@@ -177,7 +250,7 @@ function week(value) {
 }
 // すべての不一致を一度に報告する。取得先の文字列をラベルに使わず、
 // Secret の値を調べたり、bindings 配列を env マップで代用したりしない。
-function bindingFailures(version) {
+function bindingFailures(version: Version) {
   const failures = new Set();
   const labels = new Map([
     ["B2_KEY_ID", "KEY_ID"],
@@ -225,7 +298,7 @@ function bindingFailures(version) {
   return [...failures].sort();
 }
 // バインディングで特定できるのは名前空間だけで、ストレージ方式や内容は分からない。
-function localHousehold(version) {
+function localHousehold(version: Version) {
   if (version.migration_tag !== "v1" || !Array.isArray(version.bindings))
     return;
   const binding = one(
@@ -243,7 +316,7 @@ function localHousehold(version) {
 }
 // 所有者は固定する名前空間ごとに一度、変更不能なストレージ方式を Dashboard で確認する。
 // アカウント全体の名前空間一覧の取得や自動登録は行わない。
-function verifySqlite(env, namespace) {
+function verifySqlite(env: NodeJS.ProcessEnv, namespace: string) {
   check(
     hex(namespace, 32) &&
       hex(env.PHOTO_BACKUP_SQLITE_PIN, 64) &&
@@ -257,9 +330,13 @@ function verifySqlite(env, namespace) {
         ),
   );
 }
-export async function activeVersion(get, progress = {}, receipt) {
+export async function activeVersion(
+  get: Get,
+  progress: Progress = {},
+  receipt?: string,
+) {
   progress.stage = "LATEST_VERSION";
-  const { result: version } = await get(
+  const { result: version } = await get<Version>(
     "workers/workers/photo-backup/versions/latest",
   );
   check(typeof version.id === "string" && uuid.test(version.id));
@@ -288,11 +365,11 @@ export async function activeVersion(get, progress = {}, receipt) {
   // 最新のアップロードは配信待ちやロールバック済みの場合がある。実際に通信を受けるのは
   // 先頭のデプロイなので、単一バージョンが 100% を処理していることを必須とする。
   progress.stage = "ACTIVE_DEPLOYMENT";
-  const { result } = await get(
-    "workers/scripts/photo-backup/deployments?per_page=1",
-  );
+  const { result } = await get<{
+    deployments: { versions: { percentage: number; version_id: string }[] }[];
+  }>("workers/scripts/photo-backup/deployments?per_page=1");
   const deployment = one(result?.deployments);
-  const active = one(deployment?.versions);
+  const active = deployment && one(deployment.versions);
   check(active?.percentage === 100 && active.version_id === version.id);
   progress.stage = "HOUSEHOLD_NAMESPACE";
   const namespace = localHousehold(version);
@@ -302,15 +379,20 @@ export async function activeVersion(get, progress = {}, receipt) {
 // 公開ログにはここで定義した固定文字列だけを出す。通信や解析時のエラーには
 // 非公開情報が含まれ得るため、メッセージも原因も破棄する。
 class AuditFailure extends Error {
-  constructor(code) {
+  declare readonly code: string;
+  constructor(code: string) {
     super("Audit rejected");
     this.code = code;
   }
 }
-export function auditFailureCode(error) {
+export function auditFailureCode(error: unknown) {
   return error instanceof AuditFailure ? error.code : "INTERNAL";
 }
-export async function audit(env, request = fetch, trust = trusted) {
+export async function audit(
+  env: NodeJS.ProcessEnv,
+  request: Requester = fetch,
+  trust = trusted,
+) {
   const progress = { stage: "INPUT", api: "" };
   try {
     return await inspect(env, request, trust, progress);
@@ -318,7 +400,12 @@ export async function audit(env, request = fetch, trust = trusted) {
     throw new AuditFailure(progress.stage + progress.api);
   }
 }
-async function inspect(env, request, trust, progress) {
+async function inspect(
+  env: NodeJS.ProcessEnv,
+  request: Requester,
+  trust: Trust,
+  progress: Required<Progress>,
+) {
   if (env.GITHUB_EVENT_NAME === "schedule")
     check(env.PHOTO_BACKUP_MODE === "publish" && hex(env.PHOTO_BACKUP_PIN, 64));
   const initial = env.PIN_CANDIDATE === "true";
@@ -333,7 +420,7 @@ async function inspect(env, request, trust, progress) {
   else
     check(
       manual ||
-        (["push", "schedule"].includes(env.GITHUB_EVENT_NAME) &&
+        (["push", "schedule"].includes(env.GITHUB_EVENT_NAME ?? "") &&
           env.PHOTO_BACKUP_MODE === "publish"),
     );
   progress.stage = "TARGET";
@@ -342,7 +429,7 @@ async function inspect(env, request, trust, progress) {
   const get = reader(env, env.CLOUDFLARE_READ_TOKEN, request, progress);
   progress.stage = "WORKER_METADATA";
   const w = await workerMetadata(get, t, trust, progress);
-  function bindingOf(app) {
+  function bindingOf(app: AccessApp) {
     const source = progress.stage;
     const dest = one(app.destinations);
     const link = one(app.policies);
@@ -388,7 +475,7 @@ async function inspect(env, request, trust, progress) {
   const listed = await singleApp(get);
   const first = bindingOf(listed);
   progress.stage = "APP_DETAIL";
-  const { result: app } = await get(`access/apps/${listed.id}`);
+  const { result: app } = await get<AccessApp>(`access/apps/${listed.id}`);
   const { google, link } = bindingOf(app);
   progress.stage = "APP_CONSISTENCY";
   check(
@@ -446,7 +533,7 @@ async function inspect(env, request, trust, progress) {
   await login(w.host, request);
   progress.stage = "RECEIPT";
   if (initial) return { pin };
-  if (["schedule", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME))
+  if (["schedule", "workflow_dispatch"].includes(env.GITHUB_EVENT_NAME ?? ""))
     return {};
   const audience = hash(app.aud);
   const time = String(Date.now());
@@ -462,8 +549,10 @@ if (import.meta.main) {
     const receipt = await audit(env);
     if (receipt.pin) console.log(`PHOTO_BACKUP_PIN=${receipt.pin}`);
     else
-      for (const [key, value] of Object.entries(receipt))
-        appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
+      for (const [key, value] of Object.entries(receipt)) {
+        check(env.GITHUB_OUTPUT);
+        appendFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`);
+      }
     if (!receipt.pin)
       console.log(
         "Worker, Access binding, SQLite confirmation pin, B2 secret names and anonymous login confirmed",

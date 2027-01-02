@@ -2,9 +2,15 @@
 // 任意の SQL を実行するハンドラーを公開しない。
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import type { DurableObjectStorage } from "@cloudflare/workers-types";
 import { Miniflare } from "miniflare";
 
-async function exercise(storage, open) {
+// workerd 内に渡す検査用関数は、型除去後の関数本体だけで実行できるようにする。
+type Open = (env?: object) => {
+  fetch(req: Request): Promise<Response>;
+  alarm(): Promise<void>;
+};
+async function exercise(storage: DurableObjectStorage, open: Open) {
   const { sql } = storage;
   const a = "a".repeat(64),
     b = "b".repeat(64),
@@ -22,7 +28,7 @@ async function exercise(storage, open) {
     (SELECT count(*) FROM catalog_reset) commands,
     (SELECT used FROM usage WHERE id=1) used`)
       .one();
-  const rejects = (fn) => {
+  const rejects = (fn: () => unknown) => {
     try {
       fn();
       return false;
@@ -37,7 +43,12 @@ async function exercise(storage, open) {
   const blocked =
     rejects(open) && rejects(() => sql.exec("SELECT 1 FROM identities"));
   sql.exec("ALTER TABLE saved_identities RENAME TO identities");
-  const call = (slot, subject, init = {}, path = "media") =>
+  const call = (
+    slot: string,
+    subject: string,
+    init: { method?: string; body?: string } = {},
+    path = "media",
+  ) =>
     app.fetch(
       new Request(`https://test.invalid/api/${path}`, {
         ...init,
@@ -64,7 +75,7 @@ async function exercise(storage, open) {
       },
       "uploads",
     );
-  const stamp = async (slot, subject) =>
+  const stamp = async (slot: string, subject: string) =>
     (await call(slot, subject)).headers.get("X-Photo-Generation");
   const stampA = await stamp("a", a);
   const stampB = await stamp("b", b);
@@ -179,14 +190,15 @@ async function exercise(storage, open) {
   };
 }
 // 合成の時計と S3 応答だけで期限境界・クラッシュ後の再試行を確認する。
-async function expiry(storage, open) {
+async function expiry(storage: DurableObjectStorage, open: Open) {
   const { sql } = storage;
   const day = 86400000;
   const now = Date.now();
-  const check = (ok, name) => {
+  const check = (ok: unknown, name: string) => {
     if (!ok) throw Error(name);
   };
-  let reply = () => {
+  type Reply = (r: Request) => Response | Promise<Response>;
+  let reply: Reply = () => {
     throw Error("unexpected S3");
   };
   const env = {
@@ -194,7 +206,7 @@ async function expiry(storage, open) {
     B2_REGION: "us-west-004",
     B2_KEY_ID: crypto.randomUUID(),
     B2_APPLICATION_KEY: crypto.randomUUID(),
-    OBJECTS: { fetch: (r) => reply(r) },
+    OBJECTS: { fetch: (r: Request) => reply(r) },
   };
   const app = open(env);
   const reserve = async (bytes = 10) => {
@@ -219,17 +231,20 @@ async function expiry(storage, open) {
   };
   const pending = () =>
     sql.exec("SELECT count(*) AS n FROM media WHERE ready=0").one().n;
-  const used = () => sql.exec("SELECT used FROM usage").one().used;
-  const due = () => sql.exec("SELECT due FROM expiry").one().due;
+  const used = () =>
+    sql.exec<{ used: number }>("SELECT used FROM usage").one().used;
+  const due = () =>
+    sql.exec<{ due: number }>("SELECT due FROM expiry").one().due;
   const advance = () => sql.exec("UPDATE expiry SET due=?", Date.now() - 1);
-  const state = (values) =>
+  const state = (values: object) =>
     sql.exec(
       "UPDATE media SET pending=json_patch(pending,?) WHERE ready=0",
       JSON.stringify(values),
     );
   const { id } = await (await reserve()).json();
   check(
-    due() >= now + 7 * day && (await storage.getAlarm()) >= now + 7 * day,
+    due() >= now + 7 * day &&
+      ((await storage.getAlarm()) ?? 0) >= now + 7 * day,
     "deadline",
   );
   sql.exec("DELETE FROM expiry");
@@ -259,7 +274,8 @@ async function expiry(storage, open) {
   check(pending() === 1 && due() >= now + day, "unknown 404");
   advance();
   const identity = JSON.parse(
-    sql.exec("SELECT data FROM media WHERE ready=0").one().data,
+    sql.exec<{ data: string }>("SELECT data FROM media WHERE ready=0").one()
+      .data,
   ).identity;
   reply = (r) =>
     r.method === "DELETE"
@@ -273,7 +289,7 @@ async function expiry(storage, open) {
   await app.alarm();
   check(pending() === 1 && due() >= now + day, "unexpected completion");
   advance();
-  let busy;
+  let busy: number | undefined;
   reply = async (r) => {
     if (r.method === "DELETE") {
       busy = (await reserve(multi)).status;
@@ -307,7 +323,8 @@ async function expiry(storage, open) {
     });
     advance();
     const identity = JSON.parse(
-      sql.exec("SELECT data FROM media WHERE ready=0").one().data,
+      sql.exec<{ data: string }>("SELECT data FROM media WHERE ready=0").one()
+        .data,
     ).identity;
     const prefix = `photo-backup/v1/${id}`;
     const keys = new Set([`${prefix}.jpg`, `${prefix}-thumb.jpg`]);

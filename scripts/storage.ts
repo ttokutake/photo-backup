@@ -18,9 +18,10 @@ import {
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-const tag = (bytes) => `"${createHash("sha256").update(bytes).digest("hex")}"`;
+const tag = (bytes: Uint8Array) =>
+  `"${createHash("sha256").update(bytes).digest("hex")}"`;
 const fail = () => new Response(null, { status: 409 });
-async function publish(path, source) {
+async function publish(path: string, source: AsyncIterable<Uint8Array>) {
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     await pipeline(source, createWriteStream(temporary, { flags: "wx" }));
@@ -29,14 +30,18 @@ async function publish(path, source) {
     await unlink(temporary).catch(() => {});
   }
 }
-export function storage(directory) {
+export function storage(directory: string) {
   mkdirSync(directory, { recursive: true });
-  return async (request) => {
+  return async (
+    request: Pick<Request, "url" | "method" | "arrayBuffer" | "text"> & {
+      headers: Pick<Headers, "get">;
+    },
+  ) => {
     const url = new URL(request.url);
     if (request.method === "GET" && url.searchParams.has("versions")) {
-      const prefix = url.searchParams.get("prefix");
+      const prefix = url.searchParams.get("prefix") ?? "";
       if (!/^photo-backup\/v1\/[0-9a-f-]{36}$/.test(prefix)) return fail();
-      const id = prefix.split("/").pop();
+      const id = prefix.split("/").pop() ?? "";
       let xml = `<ListVersionsResult><Name>local-fixtures</Name><Prefix>${prefix}</Prefix><IsTruncated>false</IsTruncated>`;
       for (const name of (await readdir(directory)).sort()) {
         if (
@@ -50,8 +55,8 @@ export function storage(directory) {
       }
       return new Response(`${xml}</ListVersionsResult>`);
     }
-    const key = url.pathname.split("/").pop();
-    const identity = request.headers.get("x-amz-meta-identity");
+    const key = url.pathname.split("/").pop() ?? "";
+    const identity = request.headers.get("x-amz-meta-identity") as string;
     if (!/^[a-f0-9-]{36}(-thumb)?\.(jpg|png|mp4|mov|webp|heic|heif)$/.test(key))
       return fail();
     const path = `${directory}/${key}`;
@@ -68,7 +73,9 @@ export function storage(directory) {
     ) {
       if (!existsSync(path)) return new Response(null, { status: 404 });
       const size = statSync(path).size;
-      const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range"));
+      const range = /^bytes=(\d+)-(\d+)$/.exec(
+        request.headers.get("range") ?? "",
+      );
       const start = range ? Number(range[1]) : 0;
       const end = range ? Number(range[2]) : size - 1;
       const headers = new Headers({
@@ -82,7 +89,7 @@ export function storage(directory) {
       if (request.method === "HEAD") return new Response(null, { headers });
       if (range) headers.set("Content-Range", `bytes ${start}-${end}/${size}`);
       return new Response(
-        Readable.toWeb(createReadStream(path, { start, end })),
+        Readable.toWeb(createReadStream(path, { start, end })) as BodyInit,
         { status: range ? 206 : 200, headers },
       );
     }
@@ -120,7 +127,7 @@ export function storage(directory) {
       return new Response(null, { status: 204 });
     }
     if (request.method === "PUT") {
-      const number = query.get("partNumber");
+      const number = query.get("partNumber") ?? "";
       if (upload && !/^[1-9]\d*$/.test(number)) return fail();
       const target = upload ? `${folder}/${number}` : path;
       const bytes = Buffer.from(await request.arrayBuffer());

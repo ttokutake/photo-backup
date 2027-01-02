@@ -51,15 +51,7 @@ jobs:
             github.actor == github.repository_owner && github.triggering_actor == github.repository_owner))
         env:
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          set -euo pipefail
-          # 複数コミットの push などで変更前のコミットを取得できない場合は、全項目を検査する。
-          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
-             git diff --quiet "$BEFORE" HEAD -- tests/spec e2e/household-model.spec.ts tests/fixtures server/household.ts server/db server/worker.ts server/backup.ts server/library.ts server/s3.ts server/config.ts shared scripts/dev.mjs scripts/storage.mjs scripts/seed.mjs scripts/signature.mjs wrangler.jsonc playwright.config.ts .github/workflows/ci.yml package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version; then
-            echo "Household model and inputs unchanged"
-            exit 0
-          fi
-          echo "required=true" >> "$GITHUB_OUTPUT"
+        run: node infra/model.ts changed
       - name: Restore the model checker archive
         if: steps.model.outputs.required == 'true'
         id: checker
@@ -72,23 +64,7 @@ jobs:
         timeout-minutes: 5
         env:
           QUINT_HOME: ${{ runner.temp }}/quint
-        run: |
-          set -euo pipefail
-          export JAVA_HOME="$JAVA_HOME_21_X64"
-          export PATH="$JAVA_HOME/bin:$PATH"
-          dist="$QUINT_HOME/apalache-dist-$APALACHE"
-          mkdir -p "$dist"
-          archive="$RUNNER_TEMP/apalache.tgz"
-          test ! -L "$archive"
-          if [[ -f "$archive" ]]; then
-            echo "Using restored Apalache archive"
-          else
-            curl -fsSL --proto '=https' --retry 2 --max-time 60 "https://github.com/apalache-mc/apalache/releases/download/v$APALACHE/apalache.tgz" -o "$archive" --write-out 'Release download: %{size_download} bytes\n'
-          fi
-          echo "$APALACHE_SHA256  $archive" | sha256sum -c -
-          tar -xzf "$archive" -C "$dist"
-          test -x "$dist/apalache/bin/apalache-mc"
-          pnpm exec quint verify tests/spec/household.qnt --backend tlc --apalache-version "$APALACHE" --invariants capacity visibility
+        run: node infra/model.ts verify
       - name: Cache the verified archive on protected main only
         if: github.event_name == 'push' && steps.model.outputs.required == 'true' && steps.checker.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -96,22 +72,15 @@ jobs:
       - run: pnpm dev:seed
       - name: Check production gates with synthetic data
         run: |
-          bash infra/check-main.test.sh
-          node infra/release.test.mjs
-          test "$(node -p "require('./package.json').devDependencies.wrangler")" = "$WRANGLER_VERSION"
+          node infra/check-main.test.ts
+          node infra/release.test.ts
       - run: pnpm build
       - name: Test catalog migration and administrator reset in isolated workerd
-        run: node scripts/catalog.test.mjs
+        run: node scripts/catalog.test.ts
       - run: pnpm exec playwright install --with-deps webkit
       - name: Compare dry-run inputs and test with Chrome and WebKit
         id: verified
-        run: |
-          digest=$(node infra/release.mjs manifest)
-          pnpm exec wrangler deploy bundle/worker.js --no-bundle --config wrangler.jsonc --dry-run --outdir "$RUNNER_TEMP/roundtrip"
-          cmp bundle/worker.js "$RUNNER_TEMP/roundtrip/worker.js"
-          pnpm test:e2e
-          test "$(node infra/release.mjs manifest)" = "$digest"
-          echo "manifest=$digest" >> "$GITHUB_OUTPUT"
+        run: node infra/check-build.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: &production >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
@@ -164,7 +133,7 @@ jobs:
         id: current
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash infra/check-main.sh
+        run: node infra/check-main.ts
       - id: inspect
         env:
           PHOTO_BACKUP_MODE: ${{ vars.PHOTO_BACKUP_MODE }}
@@ -175,7 +144,7 @@ jobs:
           PHOTO_BACKUP_PIN: ${{ vars.PHOTO_BACKUP_PIN }}
           PHOTO_BACKUP_SQLITE_PIN: ${{ vars.PHOTO_BACKUP_SQLITE_PIN }}
           CLOUDFLARE_READ_TOKEN: ${{ secrets.CLOUDFLARE_READ_TOKEN }}
-        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.mjs
+        run: node --permission --allow-net --allow-fs-read="$PWD" --allow-fs-write="$GITHUB_OUTPUT" infra/access.ts
 
   publish:
     needs: [verify, audit]
@@ -211,4 +180,4 @@ jobs:
           PHOTO_BACKUP_SQLITE_PIN: ${{ vars.PHOTO_BACKUP_SQLITE_PIN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOY_TOKEN }}
           ACCESS_ALLOWED_EMAILS_JSON: ${{ secrets.ACCESS_ALLOWED_EMAILS_JSON }}
-        run: node infra/release.mjs publish
+        run: node infra/release.ts publish

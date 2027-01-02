@@ -24,15 +24,17 @@ pnpm dev
 
 開発サーバーを止め、同じポートを空けて実行します。
 
+`scripts` と `infra` は Node.js の標準機能で型を除去して実行します。型検査は `pnpm typecheck` で行います。
+
 `pnpm check:files` は Git の追跡対象を調べます。新しいファイルは `git add` してから確認してください。
 
 ```sh
 pnpm check
 pnpm test
-bash infra/check-main.test.sh
-node infra/release.test.mjs
+node infra/check-main.test.ts
+node infra/release.test.ts
 pnpm build
-node scripts/catalog.test.mjs
+node scripts/catalog.test.ts
 pnpm exec playwright install --with-deps chromium webkit
 pnpm test:e2e
 ```
