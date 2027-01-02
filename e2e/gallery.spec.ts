@@ -285,25 +285,56 @@ test("mobile gallery, playback and transfer counts", async ({
   await report("resume expired");
 });
 
-test("standalone manifest and protected icons", async ({ request }) => {
-  const manifest = await request.get("/manifest.webmanifest");
-  expect((await manifest.json()).display).toBe("standalone");
-  for (const path of [
+const icons = {
+  "icon-pets-192.png": 192,
+  "icon-pets-512.png": 512,
+  "icon-pets-apple-180.png": 180,
+  "icon-pets-maskable-512.png": 512,
+};
+
+test("ホーム画面用のアイコンとアプリの識別情報を認証付きで取得できる", async ({
+  page,
+  request,
+}) => {
+  await page.goto("/");
+  await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(
+    "href",
     "/manifest.webmanifest",
-    "/icon-180.png",
-    "/icon-192.png",
-    "/icon-512.png",
-  ]) {
-    expect(
-      (
-        await request.get(path, { headers: { "x-scenario": "expired" } })
-      ).status(),
-    ).toBe(401);
-    if (path.endsWith(".png")) {
-      const bytes = await (await request.get(path)).body();
-      expect(bytes.readUInt32BE(16)).toBe(Number(path.slice(6, 9)));
-      expect(bytes.readUInt32BE(20)).toBe(Number(path.slice(6, 9)));
-    }
+  );
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute(
+    "href",
+    "/icon-pets-apple-180.png",
+  );
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute(
+    "href",
+    "/icon-pets-192.png",
+  );
+  const manifest = await request.get("/manifest.webmanifest");
+  expect(await manifest.json()).toMatchObject({
+    id: "/",
+    start_url: "/",
+    scope: "/",
+    display: "standalone",
+    icons: [
+      { src: "/icon-pets-192.png", sizes: "192x192", type: "image/png" },
+      { src: "/icon-pets-512.png", sizes: "512x512", type: "image/png" },
+      {
+        src: "/icon-pets-maskable-512.png",
+        sizes: "512x512",
+        type: "image/png",
+        purpose: "maskable",
+      },
+    ],
+  });
+  for (const [name, size] of Object.entries(icons)) {
+    const response = await request.get(`/${name}`);
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toBe("image/png");
+    expect(response.headers()["x-mock-reads"]).toBe("0");
+    const bytes = await response.body();
+    expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(bytes.readUInt32BE(16)).toBe(size);
+    expect(bytes.readUInt32BE(20)).toBe(size);
   }
 });
 
@@ -342,18 +373,23 @@ test("embedded shell bytes, conditional GET and Range always require Access", as
   const names = [
     "index.html",
     "manifest.webmanifest",
-    "icon-180.png",
-    "icon-192.png",
-    "icon-512.png",
+    ...Object.keys(icons),
     ...readdirSync("dist/assets").map((name) => `assets/${name}`),
   ];
-  expect(names).toHaveLength(8);
+  expect(names).toHaveLength(9);
   expect(
     names.filter((name) => name.startsWith("assets/takeout-")),
   ).toHaveLength(1);
   for (const name of names) {
     const url = name === "index.html" ? "/" : `/${name}`;
     const ok = await request.get(url);
+    for (const scenario of ["anonymous", "expired"]) {
+      const denied = await request.get(url, {
+        headers: { "x-scenario": scenario },
+      });
+      expect(denied.status()).toBe(401);
+      expect(denied.headers().etag).toBeUndefined();
+    }
     expect(ok.status()).toBe(200);
     expect((await ok.body()).equals(readFileSync(`dist/${name}`))).toBe(true);
     const tag = ok.headers().etag;
@@ -387,7 +423,10 @@ test("embedded shell bytes, conditional GET and Range always require Access", as
     "/assets/index.js.map",
     "/wrangler.jsonc",
     "/.seed/catalog.json",
-    "/icon-180.png?alias=1",
+    "/icon-pets-apple-180.png?alias=1",
+    "/icon-180.png",
+    "/icon-192.png",
+    "/icon-512.png",
     "/bundle/worker.js",
   ]) {
     expect((await request.get(path)).status()).toBe(404);
