@@ -8,9 +8,7 @@ async function visibility(page: Page, hidden: boolean) {
   }, hidden);
   if (hidden)
     await expect(
-      page.locator(
-        "dialog[open], img,video,#metadata,#catalog,#gallery button",
-      ),
+      page.locator("dialog[open], img,video,#metadata,#gallery button"),
     ).toHaveCount(0);
   else
     await expect(

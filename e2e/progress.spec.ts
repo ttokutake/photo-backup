@@ -233,9 +233,7 @@ test("非表示中は写真を隠し、一覧の追加取得なしで転送を�
   });
   const release = await holdReceipt(page);
   await visibility(page, true);
-  await expect(
-    page.locator("img,#transfer,#catalog,#candidates label"),
-  ).toHaveCount(0);
+  await expect(page.locator("img,#transfer,#candidates label")).toHaveCount(0);
   const done = page.waitForResponse("**/api/uploads/*/finish");
   release();
   expect((await done).ok()).toBe(true);

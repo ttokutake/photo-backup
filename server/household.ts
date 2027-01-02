@@ -8,6 +8,7 @@ import {
   type Receipt,
   uploadSlots,
 } from "../shared/backup";
+import { validCapture } from "../shared/capture";
 import { shareBatchSize } from "../shared/media";
 import { contentId, fits, matchesHeader, valid } from "./backup";
 import { bind, calendarKey, initialize, retention } from "./db/schema";
@@ -270,14 +271,24 @@ export class Household extends DurableObject<Bindings> {
         )
           return empty(400);
         const prefix = period === "unknown" ? "0" : period ? `1${period}` : "";
+        const day = url.searchParams.get("day");
+        if (
+          day !== null &&
+          (focus.length ||
+            day.length !== 10 ||
+            !validCapture(day) ||
+            !day.startsWith(period))
+        )
+          return empty(400);
+        const start = day ? `1${day}` : prefix;
         const cursor = url.searchParams.get("before");
-        const [key, id] = cursor?.split("|") ?? [`${prefix}~`, ""];
+        const [key, id] = cursor?.split("|") ?? [`${start}~`, ""];
         if (
           cursor !== null &&
           (!/^[01][0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2})?\|[a-z0-9-]{1,40}$/.test(
             cursor,
           ) ||
-            !key.startsWith(prefix))
+            !key.startsWith(start))
         )
           return empty(400);
         const rows = this.sql
@@ -292,7 +303,11 @@ export class Household extends DurableObject<Bindings> {
             id,
           )
           .toArray();
-        const page = rows.slice(0, 48).map((row) => {
+        // 日別選択では翌ページの有無だけを調べ、他の日の項目は返さない。
+        const boundary = day
+          ? rows.findIndex((row) => !row.sortKey.startsWith(start))
+          : -1;
+        const page = rows.slice(0, boundary < 0 ? 48 : boundary).map((row) => {
           const entry = item(row);
           if (!epoch || !entry.recipient?.startsWith(`${epoch}:`))
             delete entry.recipient;
@@ -309,8 +324,12 @@ export class Household extends DurableObject<Bindings> {
         });
         const headers = new Headers({ "X-Photo-Generation": stamp });
         const last = page.at(-1);
-        if (rows.length > 48 && last)
-          headers.set("X-Next", `${rows[47].sortKey}|${last.id}`);
+        if (last && rows.length > page.length) {
+          headers.set("X-Next", `${rows[page.length - 1].sortKey}|${last.id}`);
+          const date = last.captured?.slice(0, 10);
+          if (date && rows[page.length].sortKey.startsWith(`1${date}`))
+            headers.set("X-Continues-Day", date);
+        }
         return Response.json(page, { headers });
       }
       const id = path.split("/")[3];
