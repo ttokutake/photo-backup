@@ -23,6 +23,7 @@ type Preview = {
 type Bookmark = {
   viewer?: { id: string; details: boolean };
   selected?: Set<string>;
+  selectedDays?: Set<string>;
   scroll: number;
   draft?: string;
   member: string;
@@ -343,6 +344,8 @@ type Page = {
   items: Media[];
   cursor: string;
   extra?: Set<string>;
+  continues?: string;
+  filled?: Set<string>;
 };
 const filters = ["すべて", "写真", "動画", "共有中"];
 function Period({
@@ -479,6 +482,7 @@ function App() {
   const [page, setPage] = useState<Page>();
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [readingDay, setReadingDay] = useState("");
   const [saved, setSaved] = useState(false);
   const operation = useRef<HTMLDialogElement>(null);
   const [activity, setActivity] = useState("");
@@ -486,6 +490,7 @@ function App() {
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState(0);
   const [chosen, choose] = useState<Set<string>>();
+  const [selectedDays, setSelectedDays] = useState<Set<string>>();
   const [preview, show] = useState<Preview>();
   const bookmark = useRef<Bookmark | null>(null);
   const viewer = useRef<Bookmark["viewer"]>(undefined);
@@ -510,6 +515,7 @@ function App() {
       selected:
         chosen &&
         new Set(page.items.filter((m) => chosen.has(m.id)).map((m) => m.id)),
+      selectedDays: chosen ? selectedDays : undefined,
       viewer: viewer.current,
       draft: document.querySelector<HTMLInputElement>("#calendar[open] input")
         ?.value,
@@ -551,6 +557,8 @@ function App() {
       backup.current?.clear(preserve);
       setSaved(false);
       setPage(undefined);
+      setReadingDay("");
+      setSelectedDays(undefined);
       choose(undefined);
       setFilter(0);
       show(undefined);
@@ -697,7 +705,10 @@ function App() {
             const ids = group
               .filter((m) => target.selected?.has(m.id))
               .map((m) => m.id);
-            if (ids.length) choose(new Set(ids));
+            if (ids.length) {
+              choose(new Set(ids));
+              setSelectedDays(target.selectedDays);
+            }
           }
           setFilter(target.filter);
           restore.current = target;
@@ -714,6 +725,8 @@ function App() {
           member,
           local: storage === "local",
           cursor: result.headers.get("X-Next") ?? "",
+          continues: result.headers.get("X-Continues-Day") ?? undefined,
+          filled: previous?.filled,
           items,
           extra,
         });
@@ -935,12 +948,148 @@ function App() {
       });
     }
   }
+  async function selectDay(date: string, remove: boolean, incomplete: boolean) {
+    if (!page || !chosen || loading) return;
+    let rows = page.items;
+    if (incomplete && !remove) {
+      const controller = new AbortController();
+      pending.current = controller;
+      const { signal } = controller;
+      setReadingDay(date);
+      setLoading(true);
+      try {
+        // 復帰時に先のページから選択項目だけ戻した日は、その日の先頭から補う。
+        const continuation = page.continues === date;
+        const url = new URLSearchParams({ day: date });
+        if (period) url.set("period", period);
+        let cursor = continuation ? page.cursor : "";
+        const missing = new Map<string, Media>();
+        for (;;) {
+          if (cursor) url.set("before", cursor);
+          const response = await fetch(`/api/media?${url}`, {
+            signal,
+            redirect: "error",
+          });
+          if (signal.aborted) return;
+          if (response.status >= 500 || response.status === 429) {
+            notify(
+              "この日の続きが読み込めませんでした。もう一度お試しください。",
+            );
+            return;
+          }
+          if (response.status === 401 || response.status === 403) forget();
+          if (
+            response.status !== 200 ||
+            response.headers.get("X-Photo-Member") !== page.member ||
+            response.headers.get("X-Photo-Catalog-Id") !== page.catalogId ||
+            response.headers.get("X-Photo-Generation") !== page.generation
+          )
+            throw Error();
+          const data: Media[] = await response.json();
+          if (signal.aborted) return;
+          for (const item of data) {
+            if (item.captured?.slice(0, 10) !== date || missing.has(item.id))
+              throw Error();
+            missing.set(item.id, item);
+          }
+          cursor = response.headers.get("X-Next") ?? "";
+          if (response.headers.get("X-Continues-Day") !== date) break;
+          if (!cursor || !data.length) throw Error();
+        }
+        const extra = new Set(page.extra);
+        // 他の日のページや選択を維持し、復帰時に先に表示した項目は重複させない。
+        const regular = rows.filter((item) => !extra.has(item.id));
+        const tail = rows.filter(
+          (item) => extra.has(item.id) && item.captured?.slice(0, 10) !== date,
+        );
+        rows = [...regular, ...missing.values(), ...tail];
+        const extras = continuation ? tail : rows.slice(regular.length);
+        setPage({
+          ...page,
+          items: rows,
+          extra: new Set(extras.map((item) => item.id)),
+          filled: new Set(page.filled).add(date),
+          cursor: continuation && missing.size ? cursor : page.cursor,
+          continues: continuation ? undefined : page.continues,
+        });
+      } catch {
+        if (!signal.aborted) {
+          clear();
+          setError(true);
+        }
+        return;
+      } finally {
+        if (!signal.aborted) {
+          setReadingDay("");
+          setLoading(false);
+        }
+      }
+    }
+    const ids = new Set(rows.map((item) => item.id));
+    const next = new Set([...chosen].filter((id) => ids.has(id)));
+    for (const item of rows) {
+      if (
+        item.captured?.slice(0, 10) !== date ||
+        item.deleting ||
+        !matchesFilter(item, filter)
+      )
+        continue;
+      if (remove) next.delete(item.id);
+      else next.add(item.id);
+    }
+    const days = new Set(selectedDays);
+    if (remove) days.delete(date);
+    else days.add(date);
+    setSelectedDays(days);
+    choose(next.size ? next : undefined);
+  }
   function toggle(item: Media) {
+    if (readingDay) return;
+    if (!chosen) setSelectedDays(undefined);
     choose((current) => {
       const next = new Set(current);
       if (!next.delete(item.id)) next.add(item.id);
       return next.size ? next : undefined;
     });
+  }
+  function dayHeading(date: string, group: Media[] | undefined) {
+    const title =
+      date === "unknown"
+        ? "撮影日不明"
+        : new Date(`${date}T00:00:00Z`).toLocaleDateString("ja-JP", {
+            dateStyle: "long",
+            timeZone: "UTC",
+          });
+    const eligible =
+      chosen && date !== "unknown"
+        ? group?.filter((item) => visible.has(item.id) && !item.deleting)
+        : undefined;
+    const incomplete =
+      !page?.filled?.has(date) &&
+      (page?.continues === date ||
+        !!group?.some((item) => page?.extra?.has(item.id)));
+    // 復帰時は選択した項目だけが戻る。日別選択の解除には再取得を要しない。
+    const removeDay =
+      (!incomplete || !!selectedDays?.has(date)) &&
+      eligible?.every((item) => chosen?.has(item.id)) === true;
+    const action = removeDay ? "解除" : "選択";
+    return (
+      <div className="dayHeading">
+        <h2>{title}</h2>
+        {!!eligible?.length && (
+          <button
+            type="button"
+            className="dayToggle"
+            aria-label={`${title}、この日を${action}`}
+            aria-busy={readingDay === date}
+            disabled={loading}
+            onClick={() => void selectDay(date, removeDay, incomplete)}
+          >
+            {readingDay === date && <Spinner />}この日を{action}
+          </button>
+        )}
+      </div>
+    );
   }
   return (
     <Backup
@@ -979,12 +1128,23 @@ function App() {
           <button
             type="button"
             className="remove"
+            disabled={!!readingDay}
             onClick={() => remove(selected)}
           >
             削除
           </button>
         )}
-        <button type="button" onClick={() => choose(undefined)}>
+        <button
+          type="button"
+          onClick={() => {
+            if (readingDay) {
+              pending.current?.abort();
+              setReadingDay("");
+              setLoading(false);
+            }
+            choose(undefined);
+          }}
+        >
           選択終了
         </button>
       </div>
@@ -1058,14 +1218,7 @@ function App() {
             data-date={date}
             hidden={!group?.some((item) => visible.has(item.id))}
           >
-            <h2>
-              {date === "unknown"
-                ? "撮影日不明"
-                : new Date(`${date}T00:00:00Z`).toLocaleDateString("ja-JP", {
-                    dateStyle: "long",
-                    timeZone: "UTC",
-                  })}
-            </h2>
+            {dayHeading(date, group)}
             {group?.map((item) => (
               <button
                 type="button"

@@ -177,12 +177,22 @@
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 2px;
   }
-  section h2 {
+  .dayHeading {
     grid-column: 1 / -1;
-    padding: 18px 14px 7px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 48px;
+    padding: 4px 8px 0 14px;
+  }
+  .dayHeading h2 {
     font-size: 15px;
   }
-  section button,
+  .dayToggle {
+    background: var(--soft);
+    font-size: 13px;
+  }
+  section > button,
   #loadingTiles span {
     aspect-ratio: 1;
     width: 100%;
@@ -303,13 +313,6 @@
   }
   summary {
     padding: 14px 0;
-    font-size: 14px;
-  }
-  #catalog textarea {
-    display: block;
-    width: 100%;
-    padding: 8px;
-    border: 1px solid var(--line);
     font-size: 14px;
   }
   details:where(#admin) > button {
@@ -626,7 +629,7 @@
     nav {
       padding: 0;
     }
-    section h2 {
+    .dayHeading {
       padding-left: 0;
     }
   }

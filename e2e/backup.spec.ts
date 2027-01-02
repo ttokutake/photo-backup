@@ -326,6 +326,16 @@ test("pagination and same-name originals preserve every authorized entry", async
   expect((await query("2021", "a", cursor)).status()).toBe(400);
   expect(await (await query("2020", "b")).json()).toEqual([]);
   expect(await (await query("unknown")).json()).toHaveLength(3);
+  const invalid: Record<string, string>[] = [
+    { day: "2020-02-31" },
+    { day: "2020-12-31", period: "2020-11" },
+    { day: "2020-12-31", item: "forest" },
+    { day: "2020-11-01", before: cursor },
+  ];
+  for (const params of invalid)
+    expect(
+      (await request.get("/api/media", { headers, params })).status(),
+    ).toBe(400);
   const month = await query("2020-12");
   const next = await query("2020-12", "a", month.headers()["x-next"]);
   expect([...(await month.json()), ...(await next.json())]).toEqual(
@@ -343,11 +353,39 @@ test("pagination and same-name originals preserve every authorized entry", async
   await calendar.locator("input").fill("2020");
   await calendar.getByText("2020年のすべて", { exact: true }).click();
   await expect(page.locator("#period")).toHaveText("2020年");
-  await expect(page.locator("section button")).toHaveCount(48);
+  const tiles = page.locator("section [data-id]");
+  await expect(tiles).toHaveCount(48);
+  const queries: URLSearchParams[] = [];
+  page.on("request", (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/media") queries.push(url.searchParams);
+  });
+  await tiles.first().press("Shift+Enter");
+  const day = page.locator('[data-date="2020-12-31"] .dayHeading button');
+  await day.tap();
+  await expect(page.locator("output")).toHaveText("49件選択中");
+  await expect(tiles).toHaveCount(49);
+  await expect(page.locator("[data-id][aria-pressed=true]")).toHaveCount(49);
+  await expect(day).toHaveText("この日を解除");
+  expect(queries).toHaveLength(1);
+  expect(queries[0].get("day")).toBe("2020-12-31");
+  expect(queries[0].get("period")).toBe("2020");
+  expect(queries[0].get("before")).toBe(month.headers()["x-next"]);
+  for (const hidden of [true, false])
+    await page.evaluate((value) => {
+      Object.defineProperty(document, "hidden", { value, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+  await expect(page.locator("output")).toHaveText("49件選択中");
+  await expect(day).toHaveText("この日を解除");
+  expect(queries).toHaveLength(3);
+  expect(queries[2].getAll("item")).toHaveLength(1);
+  await day.tap();
+  await expect(page.locator("#selection")).toBeHidden();
+  expect(queries).toHaveLength(3);
   await page.locator("#more").click();
   await expect(page.locator("section button")).toHaveCount(50);
   // 2ページ目の選択をまとめて照合し、次ページを読んでも重複させない。
-  const tiles = page.locator("section button");
   const selected = await tiles.evaluateAll((nodes) =>
     nodes.slice(48).map((n) => n.getAttribute("data-id")),
   );

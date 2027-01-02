@@ -3,7 +3,6 @@ import {
   createRef,
   type ReactNode,
   useEffect,
-  useRef,
   useState,
 } from "react";
 import { flushSync } from "react-dom";
@@ -77,41 +76,6 @@ function KeepAwake() {
     };
   }, []);
   return held ? <small> ・ 自動スリープ防止中</small> : null;
-}
-
-function CatalogId({ id }: { id: string }) {
-  const field = useRef<HTMLTextAreaElement>(null);
-  const [message, setMessage] = useState("");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(id);
-      setMessage("コピーしました");
-    } catch {
-      field.current?.focus();
-      field.current?.select();
-      setMessage(
-        "自動コピーできません。目録 ID を全選択してコピーしてください。",
-      );
-    }
-  }
-  return (
-    <div id="catalog">
-      <b>目録 ID</b>
-      <textarea
-        ref={field}
-        aria-label="目録 ID"
-        readOnly
-        autoComplete="off"
-        spellCheck={false}
-        rows={4}
-        value={id}
-      />
-      <button type="button" onClick={copy}>
-        目録 ID をコピー
-      </button>
-      <p aria-live="polite">{message}</p>
-    </div>
-  );
 }
 
 type Props = {
@@ -1126,12 +1090,6 @@ export class Backup extends Component<Props, State> {
           {this.state.settingsOpen && (
             <details id="admin">
               <summary>試用・管理</summary>
-              {active && this.props.catalogId && (
-                <CatalogId
-                  key={this.props.catalogId}
-                  id={this.props.catalogId}
-                />
-              )}
               <button
                 type="button"
                 disabled={busy || started || this.state.checkOnClose}

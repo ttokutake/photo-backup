@@ -38,76 +38,49 @@ test("only authorized list responses carry the shared household object ID", asyn
   }
 });
 
-for (const denied of [false, true])
-  test(`catalog ID ${denied ? "manual selection" : "clipboard"} needs no new requests and clears on expiry`, async ({
-    page,
-  }) => {
-    await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
-    await page.addInitScript((fail) => {
-      Object.defineProperty(navigator, "clipboard", {
-        value: {
-          writeText: async (text: string) => {
-            if (fail) throw Error();
-            Object.assign(window, { copied: text });
-          },
-        },
-      });
-    }, denied);
-    let count = 0;
-    page.on("request", () => count++);
-    const list = page.waitForResponse(
-      (r) => new URL(r.url()).pathname === "/api/media",
-    );
-    await page.goto("/");
-    const id = (await list).headers()[header];
-    await page.waitForFunction(
-      () =>
-        document.images.length === 3 &&
-        Array.from(document.images).every((i) => i.complete),
-    );
-    const before = count;
-    await page.locator("#openSettings").click();
-    await page.locator("#admin summary").click();
-    const field = page.getByRole("textbox", { name: "目録 ID" });
-    await expect(field).toHaveValue(id);
-    const copy = page.getByRole("button", { name: "目録 ID をコピー" });
-    await expect(copy).toBeInViewport();
-    expect(
-      await page
-        .locator("#settings")
-        .evaluate((d) => d.scrollWidth <= d.clientWidth),
-    ).toBe(true);
-    await copy.click();
-    if (denied) {
-      await expect(page.locator("#catalog")).toContainText("全選択");
-      expect(
-        await field.evaluate((el: HTMLTextAreaElement) =>
-          el.value.slice(el.selectionStart, el.selectionEnd),
-        ),
-      ).toBe(id);
-    } else {
-      await expect(page.locator("#catalog")).toContainText("コピーしました");
-      expect(await page.evaluate(() => Reflect.get(window, "copied"))).toBe(id);
-    }
-    expect(count).toBe(before);
-    expect(
-      await page.evaluate(
-        (value) =>
-          JSON.stringify(localStorage).includes(value) ||
-          JSON.stringify(sessionStorage).includes(value),
-        id,
-      ),
-    ).toBe(false);
-    await page.setExtraHTTPHeaders({ "x-scenario": "expired" });
-    await page.evaluate(() =>
-      document.dispatchEvent(new Event("visibilitychange")),
-    );
-    await expect(page.locator("#retry")).toBeVisible();
-    await expect(page.locator("#catalog")).toHaveCount(0);
-    await expect(page.locator("#openSettings")).toBeDisabled();
-  });
+test("設定には目録 ID を表示せず、試用データの初期化は残す", async ({
+  page,
+}) => {
+  await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
+  let count = 0;
+  page.on("request", () => count++);
+  const list = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === "/api/media",
+  );
+  await page.goto("/");
+  const id = (await list).headers()[header];
+  await page.waitForFunction(
+    () =>
+      document.images.length === 3 &&
+      Array.from(document.images).every((i) => i.complete),
+  );
+  const before = count;
+  await page.locator("#openSettings").click();
+  await page.locator("#admin summary").click();
+  await expect(
+    page.getByRole("button", { name: "試用データを初期化" }),
+  ).toBeVisible();
+  await expect(page.locator("#settings")).not.toContainText(/目録 ID|コピー/);
+  await expect(page.locator("#settings")).not.toContainText(id);
+  await expect(page.locator("#settings textarea")).toHaveCount(0);
+  expect(count).toBe(before);
+  expect(
+    await page.evaluate(
+      (value) =>
+        JSON.stringify(localStorage).includes(value) ||
+        JSON.stringify(sessionStorage).includes(value),
+      id,
+    ),
+  ).toBe(false);
+  await page.setExtraHTTPHeaders({ "x-scenario": "expired" });
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(page.locator("#retry")).toBeVisible();
+  await expect(page.locator("#openSettings")).toBeDisabled();
+});
 
-test("missing or malformed catalog header preserves the gallery without copy controls", async ({
+test("missing or malformed catalog header preserves the gallery", async ({
   page,
 }) => {
   await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
@@ -123,7 +96,6 @@ test("missing or malformed catalog header preserves the gallery without copy con
     await expect(page.locator("section img")).toHaveCount(3);
     await page.locator("#openSettings").click();
     await expect(page.locator("#settings")).toBeVisible();
-    await expect(page.locator("#catalog")).toHaveCount(0);
     await page.unroute("**/api/media");
   }
 });
