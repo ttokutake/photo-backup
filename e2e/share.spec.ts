@@ -254,17 +254,26 @@ for (const revoke of [false, true]) {
 test("選択件数は左、操作は右にまとめ、取消や選択終了では通信しない", async ({
   page,
 }) => {
+  // load 後に始まる初回の遅延取得と、操作による追加通信を区別する。
+  const requests: string[] = [];
+  page.on("request", (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path.startsWith("/api/")) requests.push(path);
+  });
   await page.goto("/");
-  await page.waitForLoadState("load");
+  await expect
+    .poll(() => requests.slice().sort())
+    .toEqual([
+      "/api/media",
+      "/api/media/dawn/thumb",
+      "/api/media/dune/thumb",
+      "/api/media/forest/thumb",
+    ]);
   const bar = page.locator("#selection");
   await page.locator("[data-id=dawn]").press("Shift+Enter");
   const buttons = bar.getByRole("button");
   await expect(buttons).toHaveText(["共有", "削除", "選択終了"]);
   await expect(bar.locator("output")).toHaveText("1件選択中");
-  const calls: string[] = [];
-  page.on("request", (req) => {
-    if (req.url().includes("/api/")) calls.push(req.url());
-  });
   for (const width of [320, 360, 390, 1024]) {
     await page.setViewportSize({ width, height: 700 });
     const rects = await bar
@@ -297,5 +306,5 @@ test("選択件数は左、操作は右にまとめ、取消や選択終了で�
   }
   await bar.getByText("選択終了").tap();
   await expect(bar).toBeHidden();
-  expect(calls).toEqual([]);
+  expect(requests).toHaveLength(4);
 });
