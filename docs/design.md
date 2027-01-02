@@ -16,6 +16,8 @@ flowchart LR
 
 ローカル開発では `scripts/dev.mjs` が模擬認証の利用者、合成目録、ファイルストリームを workerd に渡す。利用者をリクエストヘッダーで切り替えられるのは E2E のみ。Wrangler の成果物にはこれらの設定を入れず、認証設定のない要求は拒否する。ブラウザーには表示に必要な項目だけを返し、利用者 ID、保管先、署名付き GET を渡さない。
 
+目録 ID や本人登録世代を確認できない旧版の一覧応答は表示せず、再試行を案内する。
+
 画面は React で描画する。`src/main.tsx` が一覧・選択・プレビュー、`src/BackupPanel.tsx` が候補・接続制限・進捗を扱う。`src/backup.ts` は React に依存せず、明示開始後に内容照合・分割送信・再試行を進める。非表示時には画面を同期的に消し、転送はページ内で維持する。復帰時は従来の一覧取得を待ってから次の送信へ進む。目録 ID は初期化しても変わらないため、認証済み一覧の本人登録ごとの乱数（X-Photo-Generation）も照合する。新しい画面からは各アップロード要求にもこの値を付け、初期化前の要求による再登録を防ぐ。旧画面からヘッダーなしで送られる要求では従来の認証と所有者照合を維持する。ファイルを永続化せず、ページ離脱時は中断する。[Chrome](https://developer.chrome.com/docs/web-platform/page-lifecycle-api) や [WebKit](https://webkit.org/blog/8970/how-web-content-can-affect-power-usage/) では非表示中のページ処理が停止することがある。
 
 server/household.ts が権限・進捗・目録、server/library.ts が表示情報と Range、server/worker.ts が認証と HTTP、src が画面を担当する。全経路で Access の audience と identity を検証し、許可した2人に限定する。未認証は401、対象外の利用者は403。項目は所有者か明示した共有先だけに許可し、隠した項目と未知の ID はともに404。縮小画像、原本、保存、各 Range で判定を繰り返す。単一区間を正規化し、範囲外・複数区間は416。上流のステータス、長さ、Content-Range が違えば502。Worker は本体を一括展開しない。

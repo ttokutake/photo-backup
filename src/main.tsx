@@ -97,7 +97,7 @@ function Viewer({
   update,
   close,
 }: Preview & {
-  catalog?: string;
+  catalog: string;
   generation: string;
   remember: (id: string, details: boolean) => void;
   member: string;
@@ -364,7 +364,7 @@ function Thumbnail({
 }
 type Page = {
   period: string;
-  catalogId?: string;
+  catalogId: string;
   generation: string;
   member: string;
   local: boolean;
@@ -585,7 +585,7 @@ function App() {
     }
   }, [page]);
   const rememberPage = useEffectEvent(() => {
-    if (!page?.catalogId || !page.generation) {
+    if (!page) {
       viewer.current = undefined;
       return;
     }
@@ -694,21 +694,19 @@ function App() {
           (storage !== "local" && storage !== "b2")
         )
           throw Error();
-        const generation = result.headers.get("X-Photo-Generation") ?? "";
+        const generation = result.headers.get("X-Photo-Generation");
+        const catalogId = result.headers.get("X-Photo-Catalog-Id");
         const current = previous ?? replace;
-        if (current && current.generation !== generation) throw Error();
-        const id = result.headers.get("X-Photo-Catalog-Id");
-        const catalogId =
-          result.status === 200 && id && /^[0-9a-f]{64}$/.test(id)
-            ? id
-            : undefined;
         if (
-          previous?.catalogId &&
-          catalogId &&
-          previous.catalogId !== catalogId
+          result.status !== 200 ||
+          !catalogId ||
+          !/^[0-9a-f]{64}$/.test(catalogId) ||
+          !generation ||
+          (current &&
+            (current.generation !== generation ||
+              current.catalogId !== catalogId))
         )
           throw Error();
-        if (replace && replace.catalogId !== catalogId) throw Error();
         if (replace && replace.period !== period) {
           choose(undefined);
           show(undefined);

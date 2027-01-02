@@ -80,22 +80,38 @@ test("設定には目録 ID を表示せず、試用データの初期化は残�
   await expect(page.locator("#openSettings")).toBeDisabled();
 });
 
-test("missing or malformed catalog header preserves the gallery", async ({
+test("目録 ID や本人登録世代のない旧応答は表示せず、再試行で復帰する", async ({
   page,
 }) => {
   await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
-  for (const value of [undefined, "invalid"]) {
-    await page.route("**/api/media", async (route) => {
-      const response = await route.fetch();
-      const headers = response.headers();
-      if (value) headers[header] = value;
-      else delete headers[header];
-      await route.fulfill({ response, headers });
-    });
+  const requests: string[] = [];
+  page.on("request", (r) => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith("/api/")) requests.push(path);
+  });
+  for (const [name, value] of [
+    [header, ""],
+    [header, "invalid"],
+    ["x-photo-generation", ""],
+  ] as const) {
+    await page.route(
+      "**/api/media",
+      async (route) => {
+        const response = await route.fetch();
+        const headers = response.headers();
+        if (value) headers[name] = value;
+        else delete headers[name];
+        await route.fulfill({ response, headers });
+      },
+      { times: 1 },
+    );
     await page.goto("/");
-    await expect(page.locator("section img")).toHaveCount(3);
-    await page.locator("#openSettings").click();
-    await expect(page.locator("#settings")).toBeVisible();
-    await page.unroute("**/api/media");
+    await expect(page.locator("#retry")).toBeVisible();
+    await expect(page.locator("section img")).toHaveCount(0);
+    await expect(page.locator("#openSettings")).toBeDisabled();
+    expect(requests.splice(0)).toEqual(["/api/media"]);
   }
+  await page.locator("#retry").click();
+  await expect(page.locator("section img")).toHaveCount(3);
+  await expect(page.locator("#openSettings")).toBeEnabled();
 });
