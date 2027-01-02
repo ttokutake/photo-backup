@@ -151,7 +151,16 @@ for (const width of [320, 390, 1100]) {
 test("月の検索中の連打、失敗後の再読み込みと非表示", async ({ page }) => {
   await page.setExtraHTTPHeaders({ "x-test-space": randomUUID() });
   await page.goto("/");
+  await page.setViewportSize({ width: 320, height: 640 });
   const chip = page.locator("#period");
+  await expect(chip).toBeVisible();
+  const bounds = await chip.boundingBox();
+  const first = page.locator("#gallery button").first();
+  const tile = await first.boundingBox();
+  let reads = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/media?period=2020-02")) reads++;
+  });
   await chip.click();
   const gate = Promise.withResolvers<void>();
   await page.route(
@@ -165,12 +174,23 @@ test("月の検索中の連打、失敗後の再読み込みと非表示", async
   await page.locator("#calendar input").fill("2020");
   await page.getByRole("button", { name: "2月", exact: true }).click();
   await expect(chip).toHaveAttribute("aria-busy", "true");
+  await expect(chip).toHaveAccessibleName("絞り込み、一覧を読み込み中");
+  const ring = chip.locator(".spinner");
+  await expect(ring).toHaveAttribute("aria-hidden", "true");
+  await expect(ring).toHaveCSS("width", "16px");
+  await expect(ring).toHaveCSS("animation-name", "spin");
+  expect(await chip.boundingBox()).toEqual(bounds);
+  expect(await first.boundingBox()).toEqual(tile);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(ring).toHaveCSS("animation-name", "none");
   await chip.click();
   await expect(page.locator("#calendar")).toBeHidden();
   gate.resolve();
   await expect(page.locator("#retry")).toBeVisible();
   await page.locator("#retry").click();
   await expect(chip).toHaveAccessibleName("絞り込み：2020年2月");
+  expect(reads).toBe(2);
+  await expect(ring).toHaveCount(0);
   await chip.click();
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { value: true });

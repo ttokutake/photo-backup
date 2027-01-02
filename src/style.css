@@ -508,8 +508,8 @@
     grid-area: 1 / 1;
   }
   #viewer [aria-busy="true"] {
-    color: #d6cfd4;
-    font-size: 14px;
+    color: #ffb9cf;
+    display: flex;
     animation: photoLoading 0s 300ms backwards;
   }
   #viewer canvas:not([hidden]) + [aria-busy="true"] {
@@ -636,7 +636,8 @@
   color: var(--rose);
   background: var(--soft);
 }
-#period::after {
+#period[aria-busy="false"]::after {
+  width: 16px;
   content: "⌄";
   font-size: 18px;
   transform: translateY(-3px);
@@ -784,4 +785,34 @@ main:has(#transfer) #library > .toast {
   border-radius: 12px;
   padding: 12px;
   margin-bottom: 12px;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.spinner {
+  display: inline-block;
+  vertical-align: middle;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+}
+#library > p .spinner {
+  color: var(--rose);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .spinner {
+    animation: spin 800ms linear infinite;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
 }

@@ -10,7 +10,7 @@ import { createRoot } from "react-dom/client";
 import { type Media, shareBatchSize } from "../shared/media";
 import { Backup } from "./BackupPanel";
 import { forget } from "./checkpoint";
-import { Icon } from "./Icon";
+import { Icon, Spinner } from "./Icon";
 import { clearPhotos, Photo, photoScope } from "./Photo";
 import "./style.css";
 
@@ -371,6 +371,7 @@ function Period({
       : value
         ? `${year}年${month ? `${Number(month)}月` : ""}`
         : "";
+  const label = period ? `絞り込み：${period}` : "絞り込み";
   function select(next: string) {
     sheet.current?.close();
     if (next !== value) change(next);
@@ -381,7 +382,7 @@ function Period({
         id="period"
         type="button"
         aria-haspopup="dialog"
-        aria-label={period ? `絞り込み：${period}` : "絞り込み"}
+        aria-label={loading ? `${label}、一覧を読み込み中` : label}
         aria-busy={loading}
         onClick={() => {
           if (loading) return;
@@ -389,7 +390,8 @@ function Period({
           sheet.current?.showModal();
         }}
       >
-        {loading ? "読み込み中…" : period || "絞り込み"}
+        {period || "絞り込み"}
+        {loading && <Spinner />}
       </button>
       <dialog id="calendar" ref={sheet} aria-labelledby="calendarTitle">
         <div className="toolbar">
@@ -1014,15 +1016,22 @@ function App() {
         </div>
       )}
       <p role="status">
-        {error
-          ? "一覧を読み込めません。ログインと接続を確認してください。"
-          : !page
-            ? navigator.onLine
-              ? "読み込み中…"
-              : "接続待ち…"
-            : !shown.length && (items.length || period)
-              ? "この条件に合う項目はありません"
-              : ""}
+        {error ? (
+          "一覧を読み込めません。ログインと接続を確認してください。"
+        ) : !page ? (
+          navigator.onLine ? (
+            <>
+              <Spinner />
+              <span className="visuallyHidden">一覧を読み込み中</span>
+            </>
+          ) : (
+            "接続待ち…"
+          )
+        ) : !shown.length && (items.length || period) ? (
+          "この条件に合う項目はありません"
+        ) : (
+          ""
+        )}
       </p>
       <button type="button" id="retry" hidden={!error} onClick={refresh}>
         再読み込み

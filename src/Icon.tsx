@@ -30,3 +30,7 @@ export function Icon({ name }: { name: keyof typeof paths }) {
     </svg>
   );
 }
+
+export function Spinner() {
+  return <span className="spinner" aria-hidden="true" />;
+}
