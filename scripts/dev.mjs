@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   statSync,
+  unlinkSync,
 } from "node:fs";
 import { Readable } from "node:stream";
 import { Miniflare } from "miniflare";
@@ -33,7 +34,7 @@ async function object(request) {
   if (!files.has(file)) {
     if (!test) return saved(request);
     const path = `.seed/${file}`;
-    const fault = existsSync(`${path}.fault`)
+    let fault = existsSync(`${path}.fault`)
       ? readFileSync(`${path}.fault`, "utf8")
       : "";
     const op = url.searchParams.has("versions")
@@ -54,6 +55,11 @@ async function object(request) {
         n++
       )
         await new Promise((resolve) => setTimeout(resolve, 25));
+      fault = readFileSync(`${path}.fault`, "utf8");
+    }
+    if (op === "GET" && (fault === "once-503" || fault === "once-404")) {
+      unlinkSync(`${path}.fault`);
+      return new Response(null, { status: fault === "once-503" ? 503 : 404 });
     }
     if (fault === "reject" && op === "complete")
       return new Response("<Error><Code>InvalidPart</Code></Error>");
