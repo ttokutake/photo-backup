@@ -99,7 +99,7 @@ flowchart TD
 
 ## 認証と静的ファイル
 
-[Cloudflare の制約](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) により、Static Assets の内部ルーター経由では Worker に `ctx.access` が届かない。`run_worker_first` による解決もできない。Vite の HTML、CSS、JS、manifest、PNG 3点をビルド時に厳密に選び、Worker に埋め込む。追加ファイルやシンボリックリンクでビルドを止める。配信するのは Worker と設定だけで、dist、静的配信用のバインディングや開発用の認証情報は含めない。
+[Cloudflare の制約](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) により、Static Assets の内部ルーター経由では Worker に `ctx.access` が届かない。`run_worker_first` による解決もできない。Vite の HTML、CSS、JS、manifest、PNG 4点をビルド時に厳密に選び、Worker に埋め込む。追加ファイルやシンボリックリンクでビルドを止める。配信するのは Worker と設定だけで、dist、静的配信用のバインディングや開発用の認証情報は含めない。
 
 画面資材は認証後だけ GET・HEAD を許可する。画像は PNG のバイト列を保つ。共有キャッシュを禁止し、ブラウザーは毎回 ETag で再検証する。権限を照合してから一致時に304を返す。静的ファイルの Range は416。写真や動画は別経路で毎回所有者・共有権限を検査し、許可された単一 Range だけを206で返す。原本、Range、目録、失敗応答は private, no-store のままとする。
 

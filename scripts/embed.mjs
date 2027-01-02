@@ -10,9 +10,10 @@ import {
 
 // Static Assets の内部ルーターは ctx.access を渡さない。PWA のシェルだけを埋め込む。
 const paths = [
-  "icon-180.png",
-  "icon-192.png",
-  "icon-512.png",
+  "icon-pets-192.png",
+  "icon-pets-512.png",
+  "icon-pets-apple-180.png",
+  "icon-pets-maskable-512.png",
   "index.html",
   "manifest.webmanifest",
 ];

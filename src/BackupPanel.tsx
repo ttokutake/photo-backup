@@ -16,7 +16,7 @@ import {
 } from "./backup";
 import { sidecars } from "./capture";
 import { type Checkpoint, forget, restore, writer } from "./checkpoint";
-import { Icon } from "./Icon";
+import { Icon, Portrait } from "./Icon";
 
 const pageSize = 50;
 const network = () =>
@@ -798,17 +798,7 @@ export class Backup extends Component<Props, State> {
           </div>
         </dialog>
         <header>
-          <svg
-            width="30"
-            height="30"
-            viewBox="0 0 32 32"
-            fill="none"
-            aria-hidden="true"
-          >
-            <rect x="1" y="1" width="30" height="30" rx="9" fill="#ac365f" />
-            <circle cx="21" cy="10" r="3" fill="#ffdbb7" />
-            <path d="M5 22L12 12L18 20L22 16L27 23H5Z" fill="white" />
-          </svg>
+          <Portrait />
           <div>
             <h1>Photo Backup</h1>
             <small hidden={!local}>合成データ</small>
