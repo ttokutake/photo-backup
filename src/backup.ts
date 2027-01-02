@@ -10,40 +10,48 @@ import {
 import { capture } from "./capture";
 import { type Checkpoint, forget } from "./checkpoint";
 
-async function thumbnail(file: File, type: Format): Promise<Blob> {
+async function thumbnail(file: File, type: Format, signal: AbortSignal) {
+  const first = await renderThumbnail(file, type, signal);
+  if (first.size || !type.startsWith("video/")) return first;
+  // 前のデコーダーを解放してから、動画だけ端末内で一度作り直す。
+  await waitForRetry(300, signal);
+  return renderThumbnail(file, type, signal);
+}
+
+async function renderThumbnail(file: File, type: Format, signal: AbortSignal) {
+  signal.throwIfAborted();
   const canvas = document.createElement("canvas");
   canvas.width = 300;
   canvas.height = 200;
   const ctx = canvas.getContext("2d");
   const empty = new Blob();
   if (!ctx) return empty;
-  const url = URL.createObjectURL(file);
   const media = type.startsWith("video/")
     ? document.createElement("video")
     : new Image();
+  const url = URL.createObjectURL(file);
+  const loaded = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<never>();
+  const fail = () => failed.reject();
+  const timer = setTimeout(fail, 5000);
+  signal.addEventListener("abort", fail, { once: true });
   try {
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(reject, 5000);
-      const ready = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-      if (media instanceof HTMLVideoElement) {
-        media.muted = true;
-        media.playsInline = true;
-        media.preload = "auto";
-        media.onloadeddata = ready;
-      } else media.onload = ready;
-      media.onerror = () => {
-        clearTimeout(timer);
-        reject();
-      };
-      media.src = url;
-    });
+    const ready = () => loaded.resolve();
+    if (media instanceof HTMLVideoElement) {
+      media.muted = true;
+      media.playsInline = true;
+      media.preload = "auto";
+      media.onloadeddata = ready;
+    } else media.onload = ready;
+    media.onerror = fail;
+    media.src = url;
+    await Promise.race([loaded.promise, failed.promise]);
+    if (!(media instanceof HTMLVideoElement)) clearTimeout(timer);
     const [width, height] =
       media instanceof HTMLVideoElement
         ? [media.videoWidth, media.videoHeight]
         : [media.naturalWidth, media.naturalHeight];
+    if (!width || !height) return empty;
     const scale = Math.max(300 / width, 200 / height);
     ctx.drawImage(
       media,
@@ -52,13 +60,22 @@ async function thumbnail(file: File, type: Format): Promise<Blob> {
       width * scale,
       height * scale,
     );
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.78),
-    );
+    const blob = await Promise.race([
+      new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", 0.78),
+      ),
+      failed.promise,
+    ]);
     return blob && blob.size <= maxThumb ? blob : empty;
   } catch {
+    signal.throwIfAborted();
     return empty;
   } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", fail);
+    media.onerror = null;
+    if (media instanceof HTMLVideoElement) media.onloadeddata = null;
+    else media.onload = null;
     media.removeAttribute("src");
     if (media instanceof HTMLVideoElement) media.load();
     URL.revokeObjectURL(url);
@@ -198,6 +215,7 @@ async function upload(
       if (!preview) {
         describe("サムネイルを作成中");
         preview = await makePreview();
+        signal.throwIfAborted();
       }
       describe("保存を確認中");
       const finished = await send(`${base}finish`, preview);
@@ -415,7 +433,7 @@ export async function runBackup(
           sent += acknowledged;
           refresh();
         },
-        () => serial(() => thumbnail(file, type)),
+        () => serial(() => thumbnail(file, type, signal)),
       );
       signal.throwIfAborted();
       c.done = true;
