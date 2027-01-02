@@ -3,21 +3,17 @@ export const retention = 7 * 86400000;
 export const calendarKey =
   "coalesce('1'||substr(json_extract(data,'$.captured'),1,19),'0'||json_extract(data,'$.date'))";
 export function initialize(storage: DurableObjectStorage) {
-  const { sql, kv } = storage;
+  const { sql } = storage;
   storage.transactionSync(() => {
-    schema(sql);
-    for (const slot of ["a", "b"]) {
-      const key = `identity:${slot}`;
-      const subject = kv.get(key);
-      if (subject === undefined) continue;
-      if (
-        typeof subject !== "string" ||
-        !/^[a-f0-9]{64}$/.test(subject) ||
-        !bind(sql, slot, subject) ||
-        !kv.delete(key)
+    // 本人登録のない旧目録を新規扱いすると、所有者の枠を再取得できてしまう。
+    const tables = sql
+      .exec(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('media','identities')",
       )
-        throw Error("Invalid legacy identity");
-    }
+      .toArray();
+    if (tables.length === 1 && tables[0].name === "media")
+      throw Error("Missing catalog identities");
+    schema(sql);
   });
 }
 
