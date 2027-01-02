@@ -238,6 +238,24 @@ test("大きな圧縮動画の一時領域を停止時と完了時に解放し�
   const large = Buffer.alloc(33 * 1024 * 1024, video.subarray(0, 24576));
   const zip = await part("001", [[title, large, 6]]);
   await page.goto("/");
+  // 一部のプライベートブラウズ環境では OPFS 自体を利用できない。
+  const writable = await page.evaluate(async () => {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const handle = await root.getFileHandle("probe", { create: true });
+      try {
+        const output = await handle.createWritable();
+        await output.write(new Uint8Array([42]));
+        await output.close();
+        return (await handle.getFile()).size === 1;
+      } finally {
+        await root.removeEntry("probe");
+      }
+    } catch {
+      return false;
+    }
+  });
+  console.log("一時領域に書き込み可能", writable);
   const temps = async () =>
     page.evaluate(async () => {
       const root = await navigator.storage.getDirectory();
@@ -250,30 +268,53 @@ test("大きな圧縮動画の一時領域を停止時と完了時に解放し�
   page.on("request", (r) => {
     if (r.url().endsWith("/0")) first++;
   });
-  const gate = Promise.withResolvers<void>();
-  await page.route(
-    "**/api/uploads/*/1",
-    async (route) => {
-      await gate.promise;
-      await route.abort().catch(() => {});
-    },
-    { times: 1 },
-  );
   await page.locator("#pick").click();
   await choose(page, [zip]);
-  const second = page.waitForRequest((r) => r.url().endsWith("/1"));
+  if (!writable) {
+    await page.locator("#begin").click();
+    await expect(page.locator("#stage")).toContainText(
+      "展開してフォルダから追加",
+    );
+    expect(first).toBe(0);
+    await page.reload();
+    await page.locator("#pick").click();
+    await choose(page, [
+      await part("001", [[title, large.subarray(0, 9 * 1024 * 1024), 6]]),
+    ]);
+  }
+  // File.slice の送信自体を傍受せず、最初の区間を受領した応答だけを保留する。
+  const gate = Promise.withResolvers<void>();
+  let received = false;
+  await page.exposeFunction("holdReceipt", () => {
+    received = true;
+    return gate.promise;
+  });
+  await page.evaluate(() => {
+    const send = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await send(url, options);
+      if (String(url).endsWith("/0") && response.ok)
+        await Reflect.get(window, "holdReceipt")();
+      return response;
+    };
+  });
   await page.locator("#begin").click();
-  await second;
-  expect(await temps()).toBe(1);
+  await expect
+    .poll(
+      async () => (received ? "受領" : page.locator("#stage").textContent()),
+      { timeout: 20000 },
+    )
+    .toBe("受領");
+  if (writable) expect(await temps()).toBe(1);
   const action = page.locator("#transferAction");
   await action.click();
-  await expect(action).toHaveText("再開");
-  expect(await temps()).toBe(0);
   gate.resolve();
+  await expect(action).toHaveText("再開");
+  if (writable) expect(await temps()).toBe(0);
   await action.click();
   await expect(page.locator("#stage")).toHaveText("処理完了 100%", {
     timeout: 30000,
   });
-  expect(await temps()).toBe(0);
+  if (writable) expect(await temps()).toBe(0);
   expect(first).toBe(1);
 });
