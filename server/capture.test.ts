@@ -104,6 +104,38 @@ it("matches only one exact companion in the same folder selection", async () => 
     "2024-01-01T00:00:00Z",
   );
 });
+it("同じ出力の分割番号だけを無視し、別の親・出力・アルバム・複数候補を結び付けない", () => {
+  const file = (path: string) =>
+    Object.defineProperty(
+      new File([], path.split("/").at(-1) ?? ""),
+      "webkitRelativePath",
+      { value: path },
+    );
+  const root = "本人/takeout-20261001T123456Z-3-";
+  const path = "/Takeout/Google フォト/旅行/clip.MP4";
+  const video = file(`${root}001${path}`);
+  const second = `${root}002${path}.supplemental-metadata.json`;
+  const json = file(second);
+  const match = (...others: File[]) => sidecars([video, ...others])(video);
+  expect(match(json)).toBe(json);
+  for (const invalid of [
+    second.replace("本人", "相手"),
+    second.replace("123456", "123457"),
+    second.replace("Z-3", "Z-4"),
+    second.replace("旅行", "家族"),
+    second.replace("MP4", "mp4"),
+    second.replace("002", "000"),
+    second.replace("Google フォト", "Google Photos"),
+  ])
+    expect(match(file(invalid))).toBeUndefined();
+  expect(match(json, file(second.replace("002", "003")))).toBeUndefined();
+  expect(match(json, file(`${root}003${path}`))).toBeUndefined();
+  const plain = file(`写真/001${path}`);
+  expect(
+    sidecars([plain, file(`写真/002${path}.json`)])(plain),
+  ).toBeUndefined();
+});
+
 it("validates calendar values independently of digest and byte count", async () => {
   const plain = {
     title: "a",
