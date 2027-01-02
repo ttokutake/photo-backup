@@ -69,6 +69,13 @@ test("動画を開き直しても自動再生しない", async ({ page }) => {
   await expect(video).toHaveJSProperty("autoplay", false);
   await expect(video).toHaveJSProperty("paused", true);
   await expect(video).toHaveAttribute("preload", "none");
+  // 復帰による一時停止を、利用者が改めて選んだ動画に引き継がない。
+  await page.locator("#next").click();
+  await page.locator("#prev").click();
+  await expect(video).toHaveJSProperty("autoplay", true);
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeGreaterThan(0);
 });
 for (const reason of [
   "revoked",
