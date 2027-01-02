@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { Miniflare } from "miniflare";
 
 async function exercise(storage, open) {
-  const { sql, kv } = storage;
+  const { sql } = storage;
   const a = "a".repeat(64),
     b = "b".repeat(64),
     c = "c".repeat(64);
@@ -30,18 +30,13 @@ async function exercise(storage, open) {
       return true;
     }
   };
-  kv.put("identity:a", a);
-  kv.put("identity:b", a);
-  const rollback =
-    rejects(open) && kv.get("identity:a") === a && kv.get("identity:b") === a;
-  kv.put("identity:b", b);
-  open();
-  const migrated =
-    kv.get("identity:a") === undefined && kv.get("identity:b") === undefined;
-  kv.put("identity:a", c);
-  const conflict = rejects(open) && kv.get("identity:a") === c;
-  kv.delete("identity:a");
-  const app = open();
+  let app = open();
+  const freshCatalog = snapshot().pins === 0;
+  // 既存の目録に本人登録表がない場合は、新しい表を作る前に停止する。
+  sql.exec("ALTER TABLE identities RENAME TO saved_identities");
+  const blocked =
+    rejects(open) && rejects(() => sql.exec("SELECT 1 FROM identities"));
+  sql.exec("ALTER TABLE saved_identities RENAME TO identities");
   const call = (slot, subject, init = {}, path = "media") =>
     app.fetch(
       new Request(`https://test.invalid/api/${path}`, {
@@ -69,6 +64,10 @@ async function exercise(storage, open) {
       },
       "uploads",
     );
+  const stamp = async (slot, subject) =>
+    (await call(slot, subject)).headers.get("X-Photo-Generation");
+  const stampA = await stamp("a", a);
+  const stampB = await stamp("b", b);
   const wrong = (await call("a", c)).status;
   const first = await reserve();
   if (!first.ok) return { status: first.status };
@@ -92,15 +91,25 @@ async function exercise(storage, open) {
   );
   // 撮影日を持たない既存の確定行と予約行に、初回起動で索引だけを追加する。
   sql.exec("DROP INDEX by_capture");
-  const original = JSON.stringify(
-    sql.exec("SELECT * FROM media ORDER BY id").toArray(),
-  );
-  kv.put("identity:a", a);
+  const state = () =>
+    JSON.stringify([
+      sql.exec("SELECT * FROM media ORDER BY id").toArray(),
+      sql.exec("SELECT * FROM identities ORDER BY slot").toArray(),
+      sql.exec("SELECT * FROM generation").toArray(),
+      sql.exec("SELECT * FROM expiry ORDER BY id").toArray(),
+    ]);
+  const original = state();
   open();
-  open();
+  app = open();
   const retained =
-    original ===
-      JSON.stringify(sql.exec("SELECT * FROM media ORDER BY id").toArray()) &&
+    original === state() &&
+    !!stampA &&
+    !!stampB &&
+    stampA !== stampB &&
+    (await stamp("a", a)) === stampA &&
+    (await stamp("b", b)) === stampB &&
+    (await call("a", c)).status === 403 &&
+    (await (await call("b", b)).json()).length === 1 &&
     (await (await call("a", a, {}, "media?period=unknown")).json()).length ===
       1;
   const before = snapshot();
@@ -148,12 +157,11 @@ async function exercise(storage, open) {
   const noResurrection = JSON.stringify(snapshot()) === JSON.stringify(after);
   return {
     retained,
-    conflict,
+    freshCatalog,
+    blocked,
     busy,
     staleFinish,
     noResurrection,
-    rollback,
-    migrated,
     wrong,
     shared,
     before,
@@ -425,12 +433,11 @@ try {
   };
   assert.deepEqual(actual, {
     retained: true,
-    conflict: true,
+    freshCatalog: true,
+    blocked: true,
     busy: 409,
     staleFinish: 409,
     noResurrection: true,
-    rollback: true,
-    migrated: true,
     wrong: 403,
     shared: 1,
     before,

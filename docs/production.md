@@ -125,7 +125,7 @@ Access の検証済み本人情報から得た UUID のハッシュを初回 API
 
 **スマホでの停止条件**　現在の世帯の目録 ID を確認できた場合だけ、Data Studio の **Object ID** 欄に貼り付けて全文を照合する。Metrics の名前空間 ID、最近のアクセス時刻、候補が1件だけという情報では特定できない。ID が不明、または画面が狭く対象や SQL 全文を確認できない場合は、Data Studio を操作せず PC での確認まで待つ。ID や画面を共有しない。
 
-1. 新版の配信成功を確認する。本人が正規の Photo Backup を再読み込みし、認証後に一覧取得が成功したことを確認する。管理者が PC の開発者ツールで目録 ID を確認する場合は、成功した `GET /api/media` の応答ヘッダー `X-Photo-Catalog-Id`（64桁）を使う。一覧取得時に旧 KV の本人情報が SQL に移る。通常の一覧表示では縮小画像も取得する場合がある。
+1. 新版の配信成功を確認する。本人が正規の Photo Backup を再読み込みし、認証後に一覧取得が成功したことを確認する。管理者が PC の開発者ツールで目録 ID を確認する場合は、成功した `GET /api/media` の応答ヘッダー `X-Photo-Catalog-Id`（64桁）を使う。通常の一覧表示では縮小画像も取得する場合がある。
 2. 全端末でアップロードと再試行を止め、リクエストが終わってからアプリ・タブを閉じる。古い画面に表示済みの内容や送信済みの通信は取り消せない。開いたままにすると再取得で本人情報が再登録されることがある。
 3. Cloudflare Dashboard → Durable Objects → **photo-backup の Household** → [Data Studio](https://developers.cloudflare.com/durable-objects/observability/data-studio/) を開く。実装 Worker の Editor 以上が必要。対象の Object ID が既知ならそれを、または次の方法で得た **Unique name** を指定する。目録 ID は世帯の Object ID で、名前空間 ID、Worker ID、PIN、Unique name とは異なる。ID 自体にアクセス権はない。照合後はクリップボードから消す。名前と ID を取り違えない。不明なら実行しない。
 
@@ -174,7 +174,7 @@ INSERT INTO catalog_reset(confirmation) VALUES ('RESET PHOTO BACKUP');
 
 直後、アプリを開く前に先の照会を再実行する。`reset_trigger` だけが1で残りは全て0。応答が途切れた場合も照会を先に行い、再実行しない。全端末でページを再読み込みする。Access の許可設定・ログインセッション・端末の Wi-Fi 設定は維持される。必要なら再ログインし、各人が最初に認証済み API を使うと本人が再固定される。
 
-[ポイントインタイムリカバリ](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) は SQL と同じ DO 内の旧 KV の双方を過去30日間の復元対象とする。初期化は現行データの論理削除であり、復元履歴の消去ではない。復旧時は先に利用を停止し、本人の紐付けと B2 の原本を確認し、未使用の SHARE_EPOCH に更新して旧共有を無効化する。移行後に本人情報を KV だけで判定する旧コードへ戻すと本人の再割当が起こり得るため、そのままロールバックしない。
+[ポイントインタイムリカバリ](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) は SQL と同じ DO 内の旧 KV の双方を過去30日間の復元対象とする。初期化は現行データの論理削除であり、復元履歴の消去ではない。復旧時は先に利用を停止し、本人の紐付けと B2 の原本を確認し、未使用の SHARE_EPOCH に更新して旧共有を無効化する。本人登録を SQL に移す前の目録は起動時に拒否する。復旧には隔離環境での照合と別途承認した移行が必要。本人情報を KV だけで判定する旧コードへ戻すと本人の再割当が起こり得るため、そのままロールバックしない。
 
 ## 項目の完全削除を有効にする場合
 
