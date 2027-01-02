@@ -488,10 +488,15 @@ test("revalidation displays neutral tiles without retaining private images", asy
     document.dispatchEvent(new Event("visibilitychange")),
   );
   await expect(page.locator("#loadingTiles")).toBeVisible();
+  const status = page
+    .getByRole("status")
+    .filter({ hasText: "一覧を読み込み中" });
+  await expect(status.locator(".spinner")).toBeVisible();
   await expect(page.locator("#gallery button")).toHaveCount(0);
   await expect(page.locator("img")).toHaveCount(0);
   gate.resolve();
   await expect(page.locator("#retry")).toBeVisible();
+  await expect(status).toHaveCount(0);
   await expect(page.locator("#loadingTiles")).toHaveCount(0);
   await expect(page.locator("#gallery button")).toHaveCount(0);
 });

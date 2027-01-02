@@ -54,6 +54,11 @@ for (const direct of [false, true]) {
         "opacity",
         "1",
       );
+      await expect(
+        viewer
+          .getByRole("status", { name: "写真を読み込み中" })
+          .locator(".spinner"),
+      ).toBeVisible();
       await expect(img).toBeHidden();
       const canvas = viewer.locator("canvas");
       await expect(canvas).toBeVisible();

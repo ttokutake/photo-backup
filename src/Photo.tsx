@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { photoLimit } from "../shared/media";
+import { Spinner } from "./Icon";
 import {
   type Cached,
   countLimit,
@@ -148,7 +149,9 @@ export function Photo({
       {!ready && (
         <div className="pendingPhoto">
           {thumbnail && <canvas ref={preview} hidden />}
-          <span aria-busy="true">読み込み中…</span>
+          <span aria-busy="true" role="status" aria-label="写真を読み込み中">
+            <Spinner />
+          </span>
         </div>
       )}
       <img
