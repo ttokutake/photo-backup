@@ -39,6 +39,8 @@ test("自分の項目だけを選択して削除し、同じ原本を再登録�
     { "x-scenario": "expired" },
     { Origin: "null" },
     { "X-Photo-Member": "b" },
+    { "X-Photo-Catalog-Id": "f".repeat(64) },
+    { "X-Photo-Generation": randomUUID() },
   ];
   for (const extra of denied) {
     expect([401, 403]).toContain(

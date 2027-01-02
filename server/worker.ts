@@ -117,6 +117,12 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext) {
       headers: headersIn,
       body: request.body,
     });
+  if (
+    request.method === "DELETE" &&
+    request.headers.has("X-Photo-Catalog-Id") &&
+    request.headers.get("X-Photo-Catalog-Id") !== stub.id.toString()
+  )
+    return reply(403);
   if (write) return query();
   if (url.pathname === "/api/media") {
     const list = await query();

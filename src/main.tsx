@@ -504,6 +504,58 @@ function Period({
     </>
   );
 }
+type Deletion = {
+  member: string;
+  catalogId: string;
+  generation: string;
+  ids: string[];
+  expires: number;
+  done: number;
+  step: "delete" | "check" | "retry";
+  stopped?: boolean;
+};
+
+// 応答を受け取れなかった1件だけ、絞り込みやページ位置に依存せず目録で確認する。
+async function deleteStep(job: Deletion) {
+  const id = job.ids[job.done];
+  try {
+    if (job.step === "check") {
+      const result = await fetch(`/api/media?item=${id}`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (
+        result.status !== 200 ||
+        result.headers.has("X-Next") ||
+        result.headers.get("X-Photo-Member") !== job.member ||
+        result.headers.get("X-Photo-Catalog-Id") !== job.catalogId ||
+        result.headers.get("X-Photo-Generation") !== job.generation
+      )
+        return "unknown";
+      const rows: Media[] = await result.json();
+      if (!Array.isArray(rows)) return "unknown";
+      if (!rows.length) return "removed";
+      return rows.length === 1 && rows[0].id === id && rows[0].mine === true
+        ? "remaining"
+        : "unknown";
+    }
+    const response = await fetch(`/api/media/${id}`, {
+      method: "DELETE",
+      headers: {
+        "X-Photo-Member": job.member,
+        "X-Photo-Catalog-Id": job.catalogId,
+        "X-Photo-Generation": job.generation,
+      },
+      redirect: "manual",
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (response.status === 204) return "removed";
+    return response.status === 424 ? "denied" : "failed";
+  } catch {
+    return "unknown";
+  }
+}
+
 function App() {
   const requestedPeriod = useRef("");
   const [page, setPage] = useState<Page>();
@@ -512,6 +564,11 @@ function App() {
   const [readingDay, setReadingDay] = useState("");
   const [saved, setSaved] = useState(false);
   const operation = useRef<HTMLDialogElement>(null);
+  const [deletion, setDeletion] = useState<Deletion>();
+  const flight = useRef<{
+    job: Deletion;
+    response: ReturnType<typeof deleteStep>;
+  } | null>(null);
   const [activity, setActivity] = useState("");
   const [toast, notify] = useToast();
   const [message, setMessage] = useState("");
@@ -570,6 +627,7 @@ function App() {
   const clear = useCallback(
     (preserve = false, keepDisk = false) => {
       if (!preserve) {
+        setDeletion(undefined);
         if (bookmark.current) requestedPeriod.current = "";
         bookmark.current = null;
         viewer.current = undefined;
@@ -897,7 +955,9 @@ function App() {
   }
   async function remove(targets: Media[]) {
     if (
-      !page ||
+      !page?.catalogId ||
+      !page.generation ||
+      deletion ||
       !targets.length ||
       targets.some((item) => !item.mine) ||
       operation.current?.open
@@ -929,52 +989,96 @@ function App() {
     if (backup.current.state.started) backup.current.clear();
     setSaved(false);
     setMessage("");
-    const controller = new AbortController();
-    pending.current = controller;
-    const { signal } = controller;
-    operation.current?.showModal();
-    let done = 0;
-    let error = "";
-    try {
-      for (const item of targets) {
-        setActivity(`削除中 ${done + 1} / ${targets.length}件`);
-        const response = await fetch(`/api/media/${item.id}`, {
-          method: "DELETE",
-          headers: {
-            "X-Photo-Member": page.member,
-            "X-Photo-Generation": page.generation,
-          },
-          redirect: "error",
-          signal,
-        });
-        if (response.status !== 204) {
-          error =
-            response.status === 424
-              ? "保存先の権限が不足しています。管理者に確認してください。"
-              : "削除を完了できませんでした。一覧を確認して再試行してください。";
-          break;
-        }
-        done++;
-      }
-    } catch {
-      error = "削除結果が不明です。一覧を確認してください。";
-    }
-    if (signal.aborted) return;
-    operation.current?.close();
-    setActivity("");
-    if (error)
-      setMessage(`${done} / ${targets.length}件の削除を確認しました。${error}`);
-    else notify(`${done}件を削除しました。`);
-    if (error || saved || (page.cursor && targets.length === page.items.length))
-      void load({ replace: page });
-    else {
-      const ids = new Set(targets.map((item) => item.id));
-      setPage({
-        ...page,
-        items: page.items.filter((item) => !ids.has(item.id)),
-      });
-    }
+    setDeletion({
+      member: page.member,
+      catalogId: page.catalogId,
+      generation: page.generation,
+      ids: [...new Set(targets.map((item) => item.id))],
+      expires: Date.now() + 30 * 60 * 1000,
+      step: "delete",
+      done: 0,
+    });
   }
+
+  useLayoutEffect(() => {
+    if (!deletion) {
+      flight.current = null;
+      return;
+    }
+    // 非表示中は一覧を消して次の送信を止める。送信中の1件は復帰後も同じ応答を待つ。
+    if (!page || document.hidden) return;
+    const { member, catalogId, generation, ids, done, expires, stopped } =
+      deletion;
+    if (
+      page.member !== member ||
+      page.catalogId !== catalogId ||
+      page.generation !== generation
+    ) {
+      setDeletion(undefined);
+      return;
+    }
+    function finish(current: Page, count: number, error = "") {
+      operation.current?.close();
+      setDeletion(undefined);
+      setActivity("");
+      if (error)
+        setMessage(`${count} / ${ids.length}件の削除を確認しました。${error}`);
+      else notify(`${count}件を削除しました。`);
+      const removed = new Set(ids.slice(0, count));
+      const items = current.items.filter((item) => !removed.has(item.id));
+      if (error || saved || (current.cursor && !items.length))
+        void load({ replace: current });
+      else setPage({ ...current, items });
+    }
+    const last = flight.current?.job;
+    const resumed =
+      last?.ids === ids && last.done === done && last.step === deletion.step;
+    if (!resumed && (stopped || Date.now() >= expires)) {
+      finish(
+        page,
+        done,
+        stopped ? "残りの削除を中止しました。" : "確認の有効期限が切れました。",
+      );
+      return;
+    }
+    operation.current?.showModal();
+    setActivity(`削除中 ${done + 1} / ${ids.length}件`);
+    let active = true;
+    if (!flight.current || !resumed)
+      flight.current = { job: deletion, response: deleteStep(deletion) };
+    const advance = (step: Deletion["step"], index = done) =>
+      setDeletion((current) => current && { ...current, step, done: index });
+    void flight.current.response.then((result) => {
+      if (!active) return;
+      if (result === "removed") {
+        if (done + 1 === ids.length) finish(page, done + 1);
+        else advance("delete", done + 1);
+      } else if (
+        result === "unknown" &&
+        resumed &&
+        !stopped &&
+        deletion.step === "delete" &&
+        Date.now() < expires
+      ) {
+        advance("check");
+      } else if (result === "remaining") {
+        advance("retry");
+      } else
+        finish(
+          page,
+          done,
+          result === "denied"
+            ? "保存先の権限が不足しています。管理者に確認してください。"
+            : result === "unknown"
+              ? "削除結果が不明です。一覧を確認してください。"
+              : "削除を完了できませんでした。一覧を確認して再試行してください。",
+        );
+    });
+    return () => {
+      active = false;
+    };
+  }, [deletion, page, load, notify, saved]);
+
   async function selectDay(date: string, remove: boolean, incomplete: boolean) {
     if (!page || !chosen || loading) return;
     let rows = page.items;
@@ -1138,6 +1242,17 @@ function App() {
         onCancel={(e) => e.preventDefault()}
       >
         <p role="status">{activity}</p>
+        {deletion && page && deletion.done + 1 < deletion.ids.length && (
+          <button
+            type="button"
+            disabled={deletion.stopped}
+            onClick={() =>
+              setDeletion((current) => current && { ...current, stopped: true })
+            }
+          >
+            残りの削除を中止
+          </button>
+        )}
       </dialog>
       {toast}
       {message && <p role="status">{message}</p>}
