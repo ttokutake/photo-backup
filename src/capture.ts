@@ -2,14 +2,22 @@ import { validCapture } from "../shared/capture";
 
 // 同じフォルダ選択の中だけで、拡張子と大文字小文字を含む相対パスを照合する。
 type FolderFile = File & { webkitRelativePath?: string };
+// 同じ出力の分割番号だけを無視する。親ディレクトリ、出力日時、グループ、アルバムは区別する。
+function logicalPath(file: FolderFile) {
+  return file.webkitRelativePath?.replace(
+    /(^|\/)(takeout-\d{8}T\d{6}Z(?:-\d+)?-)(?!000)\d{3}(?=\/Takeout\/Google (?:フォト|Photos)\/[^/]+\/)/,
+    "$1$2\0",
+  );
+}
+
 export function sidecars(files: Iterable<FolderFile>) {
   const paths = new Map<string, File | null>();
   for (const f of files) {
-    const p = f.webkitRelativePath;
+    const p = logicalPath(f);
     if (p) paths.set(p, paths.has(p) ? null : f);
   }
   return (file: FolderFile) => {
-    const path = file.webkitRelativePath;
+    const path = logicalPath(file);
     if (!path || paths.get(path) !== file) return;
     const matches = [
       `${path}.json`,

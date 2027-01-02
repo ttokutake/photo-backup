@@ -19,7 +19,12 @@ export type Manifest = {
   bytes: number;
   hashes: string[];
 };
-export type Receipt = { id: string; next: number; complete: boolean };
+export type Receipt = {
+  id: string;
+  next: number;
+  complete: boolean;
+  captureAdded?: true;
+};
 export async function hash(data: ArrayBuffer) {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
   return [...bytes].map((v) => v.toString(16).padStart(2, "0")).join("");

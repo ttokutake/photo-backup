@@ -37,10 +37,11 @@ const empty = (status: number) => new Response(null, { status });
 function item(row: Row): Entry {
   return { ...JSON.parse(row.data), recipient: row.recipient ?? undefined };
 }
-function receipt(row: Row) {
+function receipt(row: Row, captureAdded?: true) {
   return Response.json({
     id: row.id,
     complete: !!row.ready,
+    captureAdded,
     next: row.pending ? JSON.parse(row.pending).tags.length : 0,
   } satisfies Receipt);
 }
@@ -341,8 +342,8 @@ export class Household extends DurableObject<Bindings> {
         return empty(409);
       // 容量の確認と一意な予約の確保の間に await を挟まない。
       const known = this.sql
-        .exec<Row>(
-          "SELECT id,ready,pending FROM media WHERE owner=? AND digest=?",
+        .exec<Row & { captured: string | null }>(
+          "SELECT id,ready,pending,json_extract(data,'$.captured') AS captured FROM media WHERE owner=? AND digest=?",
           owner,
           digest,
         )
@@ -358,11 +359,30 @@ export class Household extends DurableObject<Bindings> {
         )
           return empty(409);
       }
-      if (known)
-        return known.pending === "deleting" ||
+      if (known) {
+        if (
+          known.pending === "deleting" ||
           (known.ready && this.busy.has(known.id))
-          ? empty(409)
-          : receipt(known);
+        )
+          return empty(409);
+        // 内容が一致した本人の確定済み項目だけを対象に、最初の有効な日時を残す。
+        if (
+          known.ready &&
+          known.captured === null &&
+          input.captured &&
+          this.sql.exec(
+            `UPDATE media SET data=json_set(data,'$.captured',?)
+           WHERE id=? AND owner=? AND digest=? AND ready=1 AND pending IS NULL
+             AND json_extract(data,'$.captured') IS NULL`,
+            input.captured,
+            known.id,
+            owner,
+            digest,
+          ).rowsWritten
+        )
+          return receipt(known, true);
+        return receipt(known);
+      }
       const { used } = this.sql
         .exec<{ used: number }>("SELECT used FROM usage WHERE id=1")
         .one();

@@ -654,7 +654,11 @@ export class Backup extends Component<Props, State> {
     if (controller !== this.run?.controller) return;
     if (!stopped) forget();
     this.run = undefined;
-    if (!document.hidden && !stopped && queue.some((c) => c.status === "完了"))
+    if (
+      !document.hidden &&
+      !stopped &&
+      queue.some((c) => c.status === "完了" || c.captureAdded)
+    )
       this.props.onSaved();
     this.setState({
       candidates: queue,

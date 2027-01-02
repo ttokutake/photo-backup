@@ -100,6 +100,7 @@ export type Candidate = {
   checked: boolean;
   status?: string;
   done: boolean;
+  captureAdded?: boolean;
   hashes?: string[];
   sent?: number;
 };
@@ -184,7 +185,11 @@ async function upload(
         throw Error("receipt");
       if (pending !== undefined && (start.complete || start.next > pending))
         confirmPart(pending);
-      if (start.complete) return id === undefined;
+      if (start.complete)
+        return {
+          duplicate: id === undefined,
+          captureAdded: start.captureAdded,
+        };
       id = start.id;
       confirmed = start.next;
       const base = `/api/uploads/${id}/`;
@@ -217,7 +222,7 @@ async function upload(
       signal.throwIfAborted();
       if (finished.id !== id || finished.complete !== true)
         throw Error("finish");
-      return false;
+      return { duplicate: false };
     } catch (error) {
       signal.throwIfAborted();
       if (
@@ -415,7 +420,7 @@ export async function runBackup(
       key = hashes[0];
       active.add(key);
       signal.throwIfAborted();
-      const duplicate = await upload(
+      const { duplicate, captureAdded } = await upload(
         file,
         type,
         hashes,
@@ -432,6 +437,7 @@ export async function runBackup(
       );
       signal.throwIfAborted();
       c.done = true;
+      c.captureAdded = captureAdded;
       c.checked = false;
       delete c.hashes;
       c.status = duplicate ? "保存済み" : "完了";
