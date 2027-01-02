@@ -77,15 +77,29 @@ for (const zip of [false, true]) {
       )
         paths.push(path);
     });
-    const original = `/api/media/${await tile.getAttribute("data-id")}/original`;
-    const result = page.waitForResponse(
-      (r) => r.url().endsWith(original) && r.status() === 206,
-    );
+    const id = await tile.getAttribute("data-id");
+    const original = `/api/media/${id}/original`;
+    // WebKit では再生できても Playwright が動画の 206 応答を観測できない場合がある。
+    const result =
+      browserName === "chromium"
+        ? page.waitForResponse((r) => r.url().endsWith(original))
+        : undefined;
     await tile.click();
     await playing(page);
-    expect((await result).headers()["cache-control"]).toBe("private, no-store");
-    expect([...new Set(paths)]).toEqual([original]);
-    if (browserName === "chromium") expect(paths).toHaveLength(1);
+    await expect(page.locator("#viewer video")).toHaveJSProperty(
+      "currentSrc",
+      new URL(original, page.url()).href,
+    );
+    const reads = readFileSync(`.seed/${id}.mp4.trace`, "utf8");
+    expect(reads).toMatch(/^PUT\n(GET\n)+$/);
+    expect(paths.filter((path) => path !== original)).toEqual([]);
+    if (result) {
+      const response = await result;
+      expect(response.status()).toBe(206);
+      expect(response.headers()["cache-control"]).toBe("private, no-store");
+      expect(paths).toEqual([original]);
+      expect(reads).toBe("PUT\nGET\n");
+    }
     await page
       .locator("#viewer video")
       .evaluate((v: HTMLVideoElement) => v.pause());
