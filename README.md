@@ -24,6 +24,8 @@ pnpm dev
 
 開発サーバーを止め、同じポートを空けて実行します。
 
+`pnpm check:files` は Git の追跡対象を調べます。新しいファイルは `git add` してから確認してください。
+
 ```sh
 pnpm check
 pnpm test
