@@ -99,7 +99,7 @@ function setup(ctx) {
       ]),
     ),
   };
-  const audit = (input, fetcher, note) => inspect(input, fetcher, trust, note);
+  const audit = (input, fetcher) => inspect(input, fetcher, trust);
   const secrets = ["B2_KEY_ID", "B2_APPLICATION_KEY"].map((name) => ({
     name,
     type: "secret_text",
@@ -185,12 +185,6 @@ function setup(ctx) {
     host,
   };
 }
-function dashboard({ version, deployment }) {
-  version.created_on = "2026-12-29T00:00:00.000Z";
-  deployment.created_on = "2026-12-29T00:00:00.123456Z";
-  version.bindings.splice(2, 0, { name: "ASSETS", type: "assets" });
-  version.assets = { config: {} };
-}
 function deploy({ version, deployment, secrets }) {
   version.id = crypto.randomUUID();
   deployment.versions = [{ version_id: version.id, percentage: 100 }];
@@ -214,7 +208,7 @@ function deploy({ version, deployment, secrets }) {
 }
 test("one authorized deploy, no read credential passed to Wrangler", async (ctx) => {
   const state = setup(ctx);
-  dashboard(state);
+  deploy(state);
   const { env, app, dir, request, authorize, calls, publish } = state;
   await authorize();
   assert.equal(calls.length, 8);
@@ -695,7 +689,7 @@ test("diagnose simultaneous binding failures with only fixed codes and no extra 
         { name: "unknown", type: "assets" },
         { name: "extra", type: marker },
       ],
-      "EXTRA_SECRET,OTHER_TYPE,PLACEHOLDER_VERSION,PLACEHOLDER_BINDINGS,PLACEHOLDER_ASSETS,PLACEHOLDER_DEPLOYMENT",
+      "ASSETS_BINDING,EXTRA_SECRET,OTHER_TYPE",
     ],
     [[key, app, { name: marker, type: "secret_key" }], "OTHER_TYPE"],
   ]) {
@@ -706,57 +700,28 @@ test("diagnose simultaneous binding failures with only fixed codes and no extra 
       assert.ok(!JSON.stringify(error).includes(marker));
       return true;
     });
-    assert.equal(calls.length, code.includes("PLACEHOLDER") ? 5 : 4);
+    assert.equal(calls.length, 4);
   }
 });
 
-test("only the historical placeholder can pass the initial and pinned audits", async (ctx) => {
-  const state = setup(ctx);
-  dashboard(state);
-  const { env, version, deployment, audit, request } = state;
-  const manual = {
-    ...env,
-    GITHUB_EVENT_NAME: "workflow_dispatch",
-    GITHUB_ACTOR: "ttokutake",
-    GITHUB_TRIGGERING_ACTOR: "ttokutake",
-    PHOTO_BACKUP_MODE: "",
-  };
-  assert.deepEqual(
-    await audit(
-      { ...manual, PIN_CANDIDATE: "true", PHOTO_BACKUP_PIN: "" },
-      request,
-    ),
-    { pin: env.PHOTO_BACKUP_PIN },
-  );
-  assert.deepEqual(await audit(manual, request), {});
-  for (const [obj, key, value] of [
-    [version, "created_on", undefined],
-    [version, "created_on", "2026-12-30T11:41:09Z"],
-    [deployment, "created_on", "2027-01-01T00:00:00Z"],
-    [deployment, "created_on", "invalid"],
-    [version, "migration_tag", "v2"],
-    [version.bindings[2], "name", "other"],
-    [version, "bindings", version.bindings.slice(1)],
-    [
-      version,
-      "bindings",
-      [...version.bindings, { type: "plain_text", name: "AUD" }],
-    ],
-    [deployment.versions[0], "percentage", 50],
-    [env, "PHOTO_BACKUP_PIN", hash("other")],
+test("初回配信前の仮 Worker も ASSETS があれば監査時点で拒否する", async (ctx) => {
+  const { version, deployment, env, audit, request, calls } = setup(ctx);
+  version.created_on = deployment.created_on = "2026-12-29T00:00:00.000Z";
+  version.bindings.splice(2, 0, { name: "ASSETS", type: "assets" });
+  version.assets = { config: {} };
+  for (const input of [
+    ownerAudit(env),
+    {
+      ...ownerAudit(env),
+      PIN_CANDIDATE: "false",
+      PHOTO_BACKUP_PIN: env.PHOTO_BACKUP_PIN,
+    },
+    env,
   ]) {
-    const old = Object.getOwnPropertyDescriptor(obj, key);
-    obj[key] = value;
-    await assert.rejects(audit(env, request));
-    if (old) Object.defineProperty(obj, key, old);
-    else delete obj[key];
+    calls.length = 0;
+    await assert.rejects(audit(input, request), { code: "ASSETS_BINDING" });
+    assert.equal(calls.length, 4);
   }
-  await assert.rejects(
-    audit(env, (url, opt) =>
-      url.endsWith("/api/media") ? new Response() : request(url, opt),
-    ),
-  );
-  await audit(env, request);
 });
 test("reject a different active version between read audit and publish", async (ctx) => {
   const state = setup(ctx);
@@ -813,165 +778,6 @@ test("post-deploy verifies the receipt, traffic, both B2 secrets, members, DO an
   }
 });
 
-test("empty dashboard tags are distinct from applied migrations and never bypass other checks", async (ctx) => {
-  const state = setup(ctx);
-  dashboard(state);
-  const { version, deployment, env, audit, request, calls } = state;
-  version.bindings.pop();
-  const manual = {
-    ...env,
-    GITHUB_EVENT_NAME: "workflow_dispatch",
-    GITHUB_ACTOR: "ttokutake",
-    GITHUB_TRIGGERING_ACTOR: "ttokutake",
-    PHOTO_BACKUP_MODE: "",
-  };
-  for (const [tag, code] of [
-    [null, "PLACEHOLDER_MIGRATION_NULL"],
-    ["", "PLACEHOLDER_MIGRATION_EMPTY"],
-  ]) {
-    version.migration_tag = tag;
-    const notes = [];
-    calls.length = 0;
-    await assert.rejects(
-      audit(
-        { ...manual, PIN_CANDIDATE: "true", PHOTO_BACKUP_PIN: "" },
-        request,
-        (c) => notes.push(c),
-      ),
-      { code: "HOUSEHOLD_NAMESPACE" },
-    );
-    assert.deepEqual(notes, [code]);
-    assert.equal(calls.length, 5);
-    await assert.rejects(audit(manual, request));
-    await assert.rejects(state.authorize());
-  }
-  for (const tag of ["v1", crypto.randomUUID(), " ", false, 0, [], {}]) {
-    version.migration_tag = tag;
-    await assert.rejects(audit(env, request), {
-      code:
-        tag === "v1"
-          ? "PLACEHOLDER_MIGRATION_V1"
-          : "PLACEHOLDER_MIGRATION_OTHER",
-    });
-  }
-  version.migration_tag = "v1";
-  version.bindings[2].name = crypto.randomUUID();
-  version.bindings.push({ type: "plain_text", name: "AUD" });
-  deployment.created_on = "invalid";
-  deployment.versions[0] = { percentage: 25, version_id: crypto.randomUUID() };
-  const common =
-    "PLACEHOLDER_MIGRATION_V1,PLACEHOLDER_BINDINGS,PLACEHOLDER_ASSETS";
-  await assert.rejects(audit(env, request), {
-    code:
-      common +
-      ",PLACEHOLDER_DEPLOYMENT,PLACEHOLDER_TRAFFIC_PERCENT,PLACEHOLDER_TRAFFIC_VERSION",
-  });
-  await assert.rejects(
-    audit(env, (url, opt) =>
-      url.endsWith("deployments?per_page=1")
-        ? new Response(null, { status: 403 })
-        : request(url, opt),
-    ),
-    { code: `${common},ACTIVE_DEPLOYMENT_FORBIDDEN` },
-  );
-  version.migration_tag = null;
-  deployment.versions = [];
-  await assert.rejects(audit(env, request), {
-    code: "PLACEHOLDER_BINDINGS,PLACEHOLDER_ASSETS,PLACEHOLDER_DEPLOYMENT,PLACEHOLDER_TRAFFIC_SHAPE",
-  });
-});
-test("an existing SQLite export and v1 remain diagnostic only, without reading DOs or exposing upstream strings", async (ctx) => {
-  const state = setup(ctx);
-  dashboard(state);
-  const { env, version, request, calls, audit } = state;
-  const privateLabel = crypto.randomUUID();
-  const binding = {
-    name: "HOUSEHOLD",
-    type: "durable_object_namespace",
-    class_name: "Household",
-    namespace_id: "a".repeat(32),
-  };
-  version.bindings[3] = binding;
-  version.migration_tag = "v1";
-  version.exports = {
-    Household: { type: "durable-object", storage: "sqlite" },
-  };
-  version.migrations = {
-    new_tag: "v1",
-    steps: [{ new_sqlite_classes: ["Household"] }],
-  };
-  async function diagnose(expected) {
-    const notes = [];
-    calls.length = 0;
-    await assert.rejects(
-      audit(env, request, (c) => notes.push(c)),
-      (error) => {
-        assert.ok(auditFailureCode(error).includes("PLACEHOLDER_MIGRATION_V1"));
-        assert.ok(auditFailureCode(error).includes("PLACEHOLDER_BINDINGS"));
-        return true;
-      },
-    );
-    assert.equal(calls.length, 5);
-    assert.ok(
-      notes.every(
-        (c) => /^DIAG_[A-Z0-9_]+$/.test(c) && !c.includes(privateLabel),
-      ),
-    );
-    for (const code of expected)
-      assert.ok(notes.includes(`DIAG_${code}`), code);
-  }
-  await diagnose([
-    "COUNT_FOUR",
-    "KEY_ID_OK",
-    "APP_KEY_OK",
-    "HOUSEHOLD_OK",
-    "ASSETS_OK",
-    "MEMBERS_ABSENT",
-    "DO_COUNT_ONE",
-    "DO_CLASS_MATCH",
-    "DO_SCRIPT_ABSENT",
-    "DO_ENV_ABSENT",
-    "DO_DISPATCH_ABSENT",
-    "DO_NAMESPACE_PRESENT",
-    "DO_EXPORTS_ONE",
-    "HOUSEHOLD_SQLITE",
-    "MIGRATIONS_SQLITE_V1",
-    "EXTRA_ZERO",
-  ]);
-  version.exports.Household.storage = "legacy-kv";
-  binding.class_name = privateLabel;
-  binding.script_name = privateLabel;
-  binding.namespace_id = privateLabel;
-  version.migrations = { deleted_classes: [privateLabel] };
-  version.bindings.push(
-    { name: privateLabel, type: "plain_text", text: privateLabel },
-    { name: "ACCESS_ALLOWED_EMAILS_JSON", type: "secret_text" },
-  );
-  await diagnose([
-    "COUNT_SIX",
-    "DO_CLASS_UNKNOWN",
-    "DO_SCRIPT_UNVERIFIED",
-    "DO_NAMESPACE_UNVERIFIED",
-    "HOUSEHOLD_LEGACY_KV",
-    "MIGRATIONS_OTHER",
-    "EXTRA_ONE",
-    "EXTRA_TYPE_PLAIN",
-    "MEMBERS_OK",
-  ]);
-  delete version.exports;
-  delete version.migrations;
-  version.bindings.push(
-    { name: crypto.randomUUID(), type: "durable_object_namespace" },
-    { name: crypto.randomUUID(), type: privateLabel },
-  );
-  await diagnose([
-    "DO_COUNT_TWO",
-    "EXTRA_TYPE_DO",
-    "EXTRA_TYPE_OTHER",
-    "EXPORTS_UNAVAILABLE",
-    "MIGRATIONS_UNAVAILABLE",
-  ]);
-});
 function ownerAudit(env) {
   return {
     ...env,
@@ -983,18 +789,11 @@ function ownerAudit(env) {
     PIN_CANDIDATE: "true",
   };
 }
-test("the pinned legacy namespace must match on owner audit and protected push", async (ctx) => {
+test("本人の監査と配信の双方で固定した名前空間の一致を求める", async (ctx) => {
   const state = setup(ctx);
-  dashboard(state);
+  deploy(state);
   const { version, env, audit, request, deployment, calls } = state;
-  const binding = {
-    name: "HOUSEHOLD",
-    type: "durable_object_namespace",
-    class_name: "Household",
-    namespace_id: "a".repeat(32),
-  };
-  version.bindings[3] = binding;
-  version.migration_tag = "v1";
+  const binding = version.bindings[3];
   const initial = ownerAudit(env);
   const result = await audit(initial, request);
   assert.deepEqual(Object.keys(result), ["pin"]);
@@ -1025,16 +824,9 @@ test("the pinned legacy namespace must match on owner audit and protected push",
     [binding, "class_name", "Other"],
     [binding, "name", "OTHER"],
     [version, "migration_tag", "v2"],
-    [version, "exports", { Household: { storage: "legacy-kv" } }],
-    [version, "migrations", { deleted_classes: ["Household"] }],
-    [
-      version,
-      "bindings",
-      [...version.bindings, { name: "AUD", type: "plain_text" }],
-    ],
+    [version, "assets", {}],
+    [version, "bindings", [...version.bindings, binding]],
     [version, "bindings", version.bindings.slice(1)],
-    [version, "created_on", "2026-12-31T00:00:00Z"],
-    [deployment, "created_on", "2026-12-31T00:00:00Z"],
     [deployment.versions[0], "percentage", 50],
   ]) {
     const before = Object.getOwnPropertyDescriptor(object, key);
@@ -1083,7 +875,7 @@ function sqliteConfirmation(pin, namespace) {
 }
 test("only the owner-confirmed namespace and current PIN qualify without account-wide requests", async (ctx) => {
   const state = setup(ctx);
-  dashboard(state);
+  deploy(state);
   const { env, request, audit, authorize, publish, calls } = state;
   const pin = env.PHOTO_BACKUP_PIN;
   const candidate = await audit(
@@ -1133,7 +925,7 @@ test("missing B2 inheritance or invalid member input prevents Wrangler invocatio
     "ACCESS_ALLOWED_EMAILS_JSON",
   ]) {
     const state = setup(ctx);
-    dashboard(state);
+    deploy(state);
     await state.authorize();
     if (field === "ACCESS_ALLOWED_EMAILS_JSON")
       delete state.env.ACCESS_ALLOWED_EMAILS_JSON;

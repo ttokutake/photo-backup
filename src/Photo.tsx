@@ -21,13 +21,13 @@ export function clearPhotos(keepDisk = false) {
 
 export function photoScope(
   member: string,
-  catalog: string | undefined,
+  catalog: string,
   generation: string,
 ) {
   const next = JSON.stringify([member, catalog, generation]);
   if (scope !== next) {
     recent.clear();
-    prune(catalog && generation ? next : "");
+    prune(next);
   }
   scope = next;
 }
@@ -81,7 +81,7 @@ export function Photo({
   }, [thumbnail]);
   const img = useRef<HTMLImageElement>(null);
   useLayoutEffect(() => {
-    if (!catalog || !generation) {
+    if (!catalog) {
       // WebKit が同じページ内の画像を無通信で再利用しないよう、直接表示にも毎回固有の URL を使う。
       if (img.current) img.current.src = `${path}?view=${crypto.randomUUID()}`;
       return;

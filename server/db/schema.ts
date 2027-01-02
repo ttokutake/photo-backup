@@ -49,9 +49,6 @@ function schema(sql: SqlStorage) {
  data TEXT NOT NULL, pending TEXT, UNIQUE(owner,digest))`);
 
   sql.exec(
-    "CREATE INDEX IF NOT EXISTS by_date ON media(ready,json_extract(data,'$.date') DESC,id DESC)",
-  );
-  sql.exec(
     `CREATE INDEX IF NOT EXISTS by_capture ON media(ready,${calendarKey} DESC,id DESC)`,
   );
   sql.exec(

@@ -224,128 +224,6 @@ function bindingFailures(version) {
     failures.add("ENV_FIELD");
   return [...failures].sort();
 }
-// 診断専用。タグやバインディング、SQLite のエクスポートが一致しても、
-// 名前空間を安全に採用できると判断しない。中のデータも要求しない。
-function describePlaceholder(version, note) {
-  const rows = version.bindings;
-  const counts = [
-    "ZERO",
-    "ONE",
-    "TWO",
-    "THREE",
-    "FOUR",
-    "FIVE",
-    "SIX",
-    "SEVEN",
-    "EIGHT",
-  ];
-  const count = (n) => counts[n] ?? "MANY";
-  note(`COUNT_${count(rows.length)}`);
-  const expected = new Map([
-    ["B2_KEY_ID", ["KEY_ID", "secret_text"]],
-    ["B2_APPLICATION_KEY", ["APP_KEY", "secret_text"]],
-    ["ASSETS", ["ASSETS", "assets"]],
-    ["HOUSEHOLD", ["HOUSEHOLD", "durable_object_namespace"]],
-    ["ACCESS_ALLOWED_EMAILS_JSON", ["MEMBERS", "secret_text"]],
-    ["AUD", ["AUD", "plain_text"]],
-    ["B2_BUCKET", ["BUCKET", "plain_text"]],
-    ["B2_REGION", ["REGION", "plain_text"]],
-    ["SHARE_EPOCH", ["EPOCH", "plain_text"]],
-  ]);
-  for (const [name, [label, type]] of expected) {
-    const matches = rows.filter((b) => b?.name === name);
-    const status = !matches.length
-      ? "ABSENT"
-      : matches.length !== 1
-        ? "DUPLICATE"
-        : matches[0].type === type
-          ? "OK"
-          : "TYPE";
-    note(`${label}_${status}`);
-  }
-  const other = rows.filter((b) => !expected.has(b?.name));
-  note(`EXTRA_${count(other.length)}`);
-  const kinds = new Map([
-    ["durable_object_namespace", "DO"],
-    ["plain_text", "PLAIN"],
-    ["secret_text", "SECRET"],
-    ["assets", "ASSETS"],
-  ]);
-  for (const kind of new Set(other.map((b) => kinds.get(b?.type) ?? "OTHER")))
-    note(`EXTRA_TYPE_${kind}`);
-  const objects = rows.filter((b) => b?.type === "durable_object_namespace");
-  note(`DO_COUNT_${count(objects.length)}`);
-  const binding = one(objects);
-  if (binding) {
-    note(
-      binding.class_name === "Household"
-        ? "DO_CLASS_MATCH"
-        : "DO_CLASS_UNKNOWN",
-    );
-    // 旧フィールドの欠落と、別の Worker への明示的な参照を区別する。
-    const field = (value) =>
-      value === undefined
-        ? "ABSENT"
-        : value === null
-          ? "NULL"
-          : value === ""
-            ? "EMPTY"
-            : "UNVERIFIED";
-    note(
-      binding.script_name === "photo-backup"
-        ? "DO_SCRIPT_SELF"
-        : `DO_SCRIPT_${field(binding.script_name)}`,
-    );
-    note(
-      binding.environment === "production"
-        ? "DO_ENV_PRODUCTION"
-        : `DO_ENV_${field(binding.environment)}`,
-    );
-    note(`DO_DISPATCH_${field(binding.dispatch_namespace)}`);
-    note(
-      hex(binding.namespace_id, 32)
-        ? "DO_NAMESPACE_PRESENT"
-        : `DO_NAMESPACE_${field(binding.namespace_id)}`,
-    );
-  }
-  const exports = version.exports;
-  if (!exports || typeof exports !== "object" || Array.isArray(exports))
-    note("EXPORTS_UNAVAILABLE");
-  else {
-    const live = Object.values(exports).filter(
-      (e) => e?.type === "durable-object",
-    );
-    note(`DO_EXPORTS_${count(live.length)}`);
-    const entry = exports.Household;
-    if (entry?.type !== "durable-object") note("HOUSEHOLD_EXPORT_ABSENT");
-    else if (![undefined, "created"].includes(entry.state))
-      note("HOUSEHOLD_EXPORT_STATE");
-    else
-      note(
-        entry.storage === "sqlite"
-          ? "HOUSEHOLD_SQLITE"
-          : entry.storage === "legacy-kv"
-            ? "HOUSEHOLD_LEGACY_KV"
-            : "HOUSEHOLD_STORAGE_UNKNOWN",
-      );
-  }
-  const migration = version.migrations;
-  if (migration == null) note("MIGRATIONS_UNAVAILABLE");
-  else {
-    const step = { new_sqlite_classes: ["Household"] };
-    const exact =
-      equal(migration, { new_tag: "v1", ...step }) ||
-      equal(migration, { new_tag: "v1", steps: [step] });
-    note(exact ? "MIGRATIONS_SQLITE_V1" : "MIGRATIONS_OTHER");
-  }
-}
-function predatesAudit(value) {
-  return (
-    typeof value === "string" &&
-    /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(value) &&
-    Date.parse(value) < Date.parse("2026-12-30T11:41:09Z")
-  );
-}
 // バインディングで特定できるのは名前空間だけで、ストレージ方式や内容は分からない。
 function localHousehold(version) {
   if (version.migration_tag !== "v1" || !Array.isArray(version.bindings))
@@ -387,52 +265,10 @@ export async function activeVersion(get, progress = {}, receipt) {
   check(typeof version.id === "string" && uuid.test(version.id));
   progress.stage = "BINDINGS";
   const failures = bindingFailures(version);
-  // assets を許可するのは監査実行 52742513690 より前に確認した Dashboard の仮 Worker だけ。
-  // 両方の時刻はサーバーが付与する。再アップロードやロールバックでは
-  // 新しいバージョンかデプロイが作られるため、対象外となる。
-  const namespace = localHousehold(version);
-  const placeholder = failures.includes("ASSETS_BINDING");
-  if (placeholder) {
-    progress.stage = "PLACEHOLDER";
-    check(!receipt);
-    failures.splice(failures.indexOf("ASSETS_BINDING"), 1);
-    if (!predatesAudit(version.created_on))
-      failures.push("PLACEHOLDER_VERSION");
-    // タグが省略、null、空文字の場合、Wrangler は旧タグなしで開始する。
-    // 他の型を変換したり、既存の移行識別子の前後の空白を削ったりしない。
-    // リリースの証跡を発行する前に、固定済みの名前空間と
-    // SQLite のメタデータに照らして対象条件を再確認する。
-    const legacy =
-      namespace &&
-      version.bindings.length === 4 &&
-      version.exports == null &&
-      version.migrations == null;
-    if (!legacy && Object.hasOwn(version, "migration_tag")) {
-      const tag = version.migration_tag;
-      if (tag === null) progress.note?.("PLACEHOLDER_MIGRATION_NULL");
-      else if (tag === "") progress.note?.("PLACEHOLDER_MIGRATION_EMPTY");
-      else
-        failures.push(
-          tag === "v1"
-            ? "PLACEHOLDER_MIGRATION_V1"
-            : "PLACEHOLDER_MIGRATION_OTHER",
-        );
-    }
-    if (!legacy && version.bindings.length !== 3)
-      failures.push("PLACEHOLDER_BINDINGS");
-    if (
-      !version.bindings.some((b) => b?.type === "assets" && b.name === "ASSETS")
-    )
-      failures.push("PLACEHOLDER_ASSETS");
-    if (failures.length && progress.note)
-      describePlaceholder(version, (code) => progress.note(`DIAG_${code}`));
-    progress.pending = failures;
-  } else {
-    if (failures.length) progress.stage = failures.join(",");
-    check(failures.length === 0);
-    progress.stage = "ASSETS_CONFIG";
-    check(!Object.hasOwn(version, "assets"));
-  }
+  if (failures.length) progress.stage = failures.join(",");
+  check(failures.length === 0);
+  progress.stage = "ASSETS_CONFIG";
+  check(!Object.hasOwn(version, "assets"));
   if (receipt) {
     progress.stage = "RELEASE_BINDINGS";
     check(
@@ -457,21 +293,9 @@ export async function activeVersion(get, progress = {}, receipt) {
   );
   const deployment = one(result?.deployments);
   const active = one(deployment?.versions);
-  if (placeholder) {
-    if (!predatesAudit(deployment?.created_on))
-      failures.push("PLACEHOLDER_DEPLOYMENT");
-    if (!active) failures.push("PLACEHOLDER_TRAFFIC_SHAPE");
-    else {
-      if (active.percentage !== 100)
-        failures.push("PLACEHOLDER_TRAFFIC_PERCENT");
-      if (active.version_id !== version.id)
-        failures.push("PLACEHOLDER_TRAFFIC_VERSION");
-    }
-    progress.pending = [];
-    if (failures.length) progress.stage = failures.join(",");
-    check(failures.length === 0);
-  } else check(active?.percentage === 100 && active.version_id === version.id);
+  check(active?.percentage === 100 && active.version_id === version.id);
   progress.stage = "HOUSEHOLD_NAMESPACE";
+  const namespace = localHousehold(version);
   check(namespace);
   return { id: version.id, namespace };
 }
@@ -486,14 +310,12 @@ class AuditFailure extends Error {
 export function auditFailureCode(error) {
   return error instanceof AuditFailure ? error.code : "INTERNAL";
 }
-export async function audit(env, request = fetch, trust = trusted, note) {
-  const progress = { stage: "INPUT", api: "", pending: [], note };
+export async function audit(env, request = fetch, trust = trusted) {
+  const progress = { stage: "INPUT", api: "" };
   try {
     return await inspect(env, request, trust, progress);
   } catch {
-    throw new AuditFailure(
-      [...progress.pending, progress.stage + progress.api].join(","),
-    );
+    throw new AuditFailure(progress.stage + progress.api);
   }
 }
 async function inspect(env, request, trust, progress) {
@@ -637,9 +459,7 @@ async function inspect(env, request, trust, progress) {
 if (import.meta.main) {
   try {
     const env = process.env;
-    const receipt = await audit(env, fetch, trusted, (code) =>
-      console.log(`ACCESS_AUDIT_${code}`),
-    );
+    const receipt = await audit(env);
     if (receipt.pin) console.log(`PHOTO_BACKUP_PIN=${receipt.pin}`);
     else
       for (const [key, value] of Object.entries(receipt))
